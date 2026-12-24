@@ -893,8 +893,10 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     // Optional mod store banner
     if store_on() {
         let (sr, sa) = (r(20, 66, w - 20, 118), Act::Store);
-        let tint = mix(card, pal().accent, 0.16);
-        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+        let amount = row_hover::level(sa, hot(sa));
+        if amount > 0.001 {
+            fill(dc, sr, mix(pal().bg, mix(card, pal().accent, 0.12), amount), sc(12));
+        }
         fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
@@ -909,7 +911,7 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();
     let sy = SCROLL_Y.get();
-    let layout = start_layout(w);
+    let layout = start_layout(w); row_hover::cache(&layout,SCROLL_Y.get());
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
     let hov = subtle_hover();
@@ -976,7 +978,7 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
-                glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                let fade=if drag_on{0.0}else{row_hover::level(Act::PinItem(*idx),is_hot)}; if fade>0.005 {fill(dc,box_rc,mix(base,mix(hov,pal().accent,if sel{0.27}else{0.18}),fade),sc(8));}
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
@@ -997,7 +999,7 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::App(*idx));
-                glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                let fade=if drag_on{0.0}else{row_hover::level(Act::App(*idx),is_hot)}; if fade>0.005 {fill(dc,box_rc,mix(base,mix(hov,pal().accent,if sel{0.27}else{0.18}),fade),sc(8));}
                 if sel && !*tile {
                     fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                 }

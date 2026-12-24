@@ -29,6 +29,8 @@ mod hist;
 mod fly;
 mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
+mod frame_clock;
+thread_local! { static DRAG_HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) }; }
 mod file_manager;
 mod mac; // the macOS style's dock
 mod liquid; // its Liquid Glass, drawn by rust-glass
@@ -563,7 +565,7 @@ thread_local! {
 
 // ---------- input ----------
 
-thread_local! { static DRAG_HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) }; }
+
 
 /// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
 /// Win+X: (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`.

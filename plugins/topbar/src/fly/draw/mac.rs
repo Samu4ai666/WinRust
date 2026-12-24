@@ -307,7 +307,7 @@ pub(super) unsafe fn mac_start(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> boo
         if chosen {
             fill(dc, rc, mix(pal().accent, white, 0.25 * pulse), sc(12));
         } else {
-            crate::mac::wash(dc, rc, if hot(*a) { 0.07 } else { 0.0 } + 0.2 * pulse, sc(12));
+            crate::mac::wash(dc, rc, row_hover::level(*a,hot(*a))*0.14 + 0.2 * pulse, sc(12));
         }
         let ink = |c: u32| if chosen { white } else { c };
         let id = app.path_str.as_str();

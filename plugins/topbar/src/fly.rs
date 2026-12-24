@@ -1,6 +1,6 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
-mod appicons;
+mod row_hover; mod appicons;
 mod start;
 mod start_pins_ui;
 mod radio;
@@ -771,7 +771,7 @@ pub fn close() {
             GHOST.set((h, now_ms(), FIN.get()));
             KillTimer(h, 1);
             KillTimer(h, 2);
-            SetTimer(h, 3, 15, None);
+            crate::frame_clock::stop_hover(h); KillTimer(h,909); crate::frame_clock::stop(h); SetTimer(h, 3, 15, None);
         } else {
             DestroyWindow(h); // with Windows' animation effects off there is no fade-out
         }
@@ -795,7 +795,7 @@ fn opening_opacity(now: u64) -> f32 {
     if !winrust_common::motion::enabled() {
         return 1.0; // there at once with Windows' animation effects off
     }
-    let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
+    let t = (now.saturating_sub(T0.get()) as f32 / 80.0).min(1.0);
     1.0 - (1.0 - t).powi(3)
 }
 
@@ -811,7 +811,7 @@ unsafe fn anim_step(hw: HWND) {
                 let (x, y) = FIN.get();
                 SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            KillTimer(hw, 3);
+            crate::frame_clock::stop(hw); KillTimer(hw, 3);
         }
         return;
     }
@@ -823,9 +823,9 @@ unsafe fn anim_step(hw: HWND) {
             let (x, y) = FIN.get();
             SetLayeredWindowAttributes(hw, 0, 255, LWA_ALPHA);
             SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            KillTimer(hw, 3);
+            crate::frame_clock::stop(hw); KillTimer(hw, 3);
         } else {
-            KillTimer(hw, 3);
+            crate::frame_clock::stop(hw); KillTimer(hw, 3);
         }
         return;
     }
@@ -842,11 +842,11 @@ unsafe fn anim_step(hw: HWND) {
         SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if now.saturating_sub(T0.get()) >= 220 {
-            KillTimer(hw, 3);
+        if now.saturating_sub(T0.get()) >= 80 {
+            crate::frame_clock::stop(hw); KillTimer(hw, 3);
         }
     } else {
-        KillTimer(hw, 3);
+        crate::frame_clock::stop(hw); KillTimer(hw, 3);
     }
 }
 
@@ -1133,7 +1133,9 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
-        OVER.set(None);
+        row_hover::reset(); OVER.set(None);
+        let mut start_pt:POINT=zeroed();
+        let seed_start=k==Kind::Start && GetCursorPos(&mut start_pt)!=0;
         if k == Kind::Cal {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
@@ -1264,6 +1266,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         });
         if hw.is_null() { return; }
         crate::liquid::note("open: window made");
+        if seed_start{row_hover::seed(hw,start_pt);}
         ShowWindow(hw, SW_SHOW);
         crate::liquid::note("open: shown");
         if let Some(job) = catalog {
@@ -1286,7 +1289,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
             SetTimer(hw, 1, 1000, None);
         }
         if animate || glass {
-            SetTimer(hw, 3, 15, None);
+            if !crate::frame_clock::start(hw) { SetTimer(hw, 3, 15, None); }
         }
     }
 }
@@ -1662,11 +1665,11 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         // before the red one is pressed
         Act::Power(p) if !crate::mac() => {
             CONFIRM.set(p as i32);
-            OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
+            row_hover::reset(); OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
         }
         Act::PowerNo => {
             CONFIRM.set(-1);
-            OVER.set(None);
+            row_hover::reset(); OVER.set(None);
         }
         Act::Power(p) | Act::PowerGo(p) => {
             if a == Act::Power(p) && matches!(p, 2 | 3) && CONFIRM.get() != p as i32 {
@@ -1750,6 +1753,15 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 }
 
 unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCDESTROY { crate::frame_clock::stop(hw);crate::frame_clock::stop_hover(hw); }
+    if msg==crate::frame_clock::HOVER || (msg==WM_TIMER && wp==909) {
+        if hw==FH.get() && (msg==WM_TIMER || crate::frame_clock::accept_kind(hw,wp,msg)){ row_hover::tick(hw); }
+        return 0;
+    }
+    if msg == crate::frame_clock::MSG {
+        if crate::frame_clock::accept(hw, wp) { anim_step(hw); }
+        return 0;
+    }
     if msg == WM_TIMER && wp == 3 {
         anim_step(hw); // also for the fading-out ghost window
         return 0;
@@ -1918,7 +1930,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 if changed {
                     InvalidateRect(hw, null(), 0);
                 }
-            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && now_ms().saturating_sub(T0.get()) >= 220 {
+            } else if !PIN_DRAG.get().is_some_and(|d| d.active) {
+                if k==Kind::Start {
+                    row_hover::track(hw);
+                    row_hover::motion(hw,x,y);
+                    return 0;
+                }
                 let o = act_at(k, x, y).map(|a| a.1);
                 if OVER.replace(o) != o {
                     InvalidateRect(hw, null(), 0);
@@ -2048,7 +2065,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             }
         }
-        WM_MOUSEWHEEL => {
+        WM_MOUSELEAVE if k==Kind::Start => {row_hover::leave(hw);} WM_MOUSEWHEEL => {
             if k == Kind::Start {
                 let up = (wp >> 16) as i16 > 0;
                 if crate::mac() {
@@ -2662,4 +2679,3 @@ mod flyout_pos_tests {
         assert_eq!(map_coord(100, 0, 0, 0, 1920), 100);
     }
 }
-
