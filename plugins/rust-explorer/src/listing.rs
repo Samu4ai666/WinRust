@@ -379,7 +379,7 @@ pub(super) fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
             rows.push(row(name, m.as_ref()));
         }
     }
-    if !desk() { fill_known_sizes(dir, &mut rows); } // sizes found earlier this session: a tab opened again shows them at once
+    if !desk() && !smart::enabled() { fill_known_sizes(dir, &mut rows); } // sizes found earlier this session: a tab opened again shows them at once
     sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed), grouped);
     Some(rows)
 }
@@ -437,7 +437,7 @@ pub(super) fn maybe_auto_calc_folder_sizes(h: HWND, dir: &Path) {
     let thumbs = ST.with_borrow(|st| st.thumbs);
     let minimized = unsafe { IsIconic(h) != 0 };
     if should_auto_calc_folder_sizes(
-        auto_sizes_marker().exists(),
+        smart::enabled() || auto_sizes_marker().exists(),
         thumbs,
         minimized,
         ui::searching(),
@@ -607,7 +607,7 @@ fn load_rows(h: HWND, dir: PathBuf, seen: Option<std::time::SystemTime>, mut row
     // before the rows change: anything below may repaint the list, and a picture asked for then under the old
     // listing's number was dropped on arrival while its row stayed "asked", blank until Refresh
     reset_thumbs();
-    if !same { cancel_dir_sizes(); }
+    if !same || smart::enabled() { cancel_dir_sizes(); }
     let (list, main_list, glist, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { t.set_dir(dir.clone()); }
         st.dir = dir.clone(); st.rows = rows; st.hidden = hidden; st.collapsed = collapsed;

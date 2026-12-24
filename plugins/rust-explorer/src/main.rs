@@ -531,6 +531,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
                 0
             }
+            smart::OPTIONS_CHANGED if !desk() => { smart::changed(h, wp!=0); 0 }
+            smart::READY if !desk() => { smart::deliver(h,wp as u32); 0 }
             WM_DIRSIZE => {
                 let (era, name, walked_time, n) = *Box::from_raw(wp as *mut (u32, String, u64, u64));
                 if !ui::searching() && era == dir_size_era() {

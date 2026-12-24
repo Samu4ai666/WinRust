@@ -2,6 +2,7 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+pub(crate) mod smart;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, atomic::{AtomicU32, AtomicU64, Ordering::{AcqRel, Acquire}}};
 
@@ -619,7 +620,12 @@ enum Listed { Ok(u64, Vec<Vec<u16>>), Unreadable, Cancelled }
 /// Reads one directory (`dir`: wide path, no trailing separator). `budget` lets a walker yield to the other threads
 /// every 32 directories. `FIND_FIRST_EX_LARGE_FETCH` asks for a big read buffer: far fewer system calls on folders
 /// with many entries. None of the subfolders is a reparse point: those are skipped.
-fn scan_dir(dir: &[u16], budget: &mut usize, stale: &impl Fn() -> bool) -> Listed {
+fn scan_dir(dir: &[u16], budget: &mut usize, stale: impl FnMut() -> bool) -> Listed {
+    scan_entries(dir,budget,stale,|data|Some((u64::from(data.nFileSizeHigh)<<32)|u64::from(data.nFileSizeLow)))
+}
+
+fn scan_entries(dir: &[u16], budget: &mut usize, mut stale: impl FnMut() -> bool,
+    mut file_size:impl FnMut(&windows_sys::Win32::Storage::FileSystem::WIN32_FIND_DATAW)->Option<u64>) -> Listed {
     use windows_sys::Win32::{Foundation::{HANDLE, INVALID_HANDLE_VALUE}, Storage::FileSystem::*};
     struct Search(HANDLE);
     impl Drop for Search {
@@ -646,7 +652,8 @@ fn scan_dir(dir: &[u16], budget: &mut usize, stale: &impl Fn() -> bool) -> Liste
         let a = data.dwFileAttributes;
         if a & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
             if a & FILE_ATTRIBUTE_DIRECTORY == 0 {
-                bytes = bytes.saturating_add((u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow));
+                let Some(n)=file_size(&data) else {return Listed::Unreadable};
+                bytes = bytes.saturating_add(n);
             } else if let Some(name) = data.cFileName.split(|&c| c == 0).next() {
                 if name != [DOT] && name != [DOT, DOT] {
                     let mut child = Vec::with_capacity(dir.len() + 1 + name.len());
@@ -657,7 +664,10 @@ fn scan_dir(dir: &[u16], budget: &mut usize, stale: &impl Fn() -> bool) -> Liste
                 }
             }
         }
-        if unsafe { FindNextFileW(search.0, &mut data) } == 0 { break; }
+        if unsafe { FindNextFileW(search.0, &mut data) } == 0 {
+            if unsafe { GetLastError() } != ERROR_NO_MORE_FILES { return Listed::Unreadable; }
+            break;
+        }
     }
     Listed::Ok(bytes, subs)
 }
@@ -667,7 +677,10 @@ static DIRSIZE_GEN: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn dir_size_era() -> u32 { DIRSIZE_GEN.load(Relaxed) }
 
-pub(super) fn cancel_dir_sizes() { DIRSIZE_GEN.fetch_add(1, Relaxed); }
+pub(super) fn cancel_dir_sizes() {
+    DIRSIZE_GEN.fetch_add(1, Relaxed);
+    smart::clear_previews();
+}
 
 pub(super) const AUTO_SIZE_MAX_DIRS: usize = 5_000;
 const MAX_QUEUED_CHUNKS: usize = 128;
@@ -790,7 +803,12 @@ pub(super) fn can_calc_folder_sizes(dir: &Path) -> bool {
 /// not saturate mechanical disks with recursive seeks.
 pub(super) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max_dirs: Option<usize>) {
     // a running copy or delete job is using the disks: do not add folder-size walks on top of it
-    if items.is_empty() || !can_calc_folder_sizes(&dir) || jobs::busy() { return; }
+    if items.is_empty() || !can_calc_folder_sizes(&dir) { return; }
+    if smart::enabled() {
+        smart::schedule(h,dir,items,max_dirs);
+        return;
+    }
+    if jobs::busy() { return; }
     static DIRSIZE_POOL: OnceLock<Arc<Pool>> = OnceLock::new();
     let pool = DIRSIZE_POOL.get_or_init(|| {
         let pool = Arc::new(Pool { q: Mutex::new(WorkQueue { roots: VecDeque::new(), chunks: VecDeque::new(), idle: 0 }), cv: Condvar::new() });
@@ -820,7 +838,7 @@ pub(super) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
                             let folder = dir.join(&flight.name);
                             if !walkable(&folder) { continue; }
                             let era = flight.era;
-                            let (bytes, subs) = match scan_dir(&wide_path(&folder), &mut budget, &|| dir_size_era() != era) {
+                            let (bytes, subs) = match scan_dir(&wide_path(&folder), &mut budget, || dir_size_era() != era) {
                                 Listed::Ok(bytes, subs) => (bytes, subs),
                                 _ => continue,
                             };
@@ -860,7 +878,7 @@ fn walk(pool: &Arc<Pool>, agg: &Arc<Agg>, mut dirs: Vec<Vec<u16>>, budget: &mut 
     let stale = || dir_size_era() != agg.flight.era || agg.aborted.load(Acquire);
     let mut bytes = 0u64;
     while let Some(dir) = dirs.pop() {
-        match scan_dir(&dir, budget, &stale) {
+        match scan_dir(&dir, budget, stale) {
             Listed::Cancelled => return,
             Listed::Unreadable => {}
             Listed::Ok(n, subs) => {
@@ -913,14 +931,14 @@ fn folder_sizes_walk_yields_between_directories_and_drops_cancelled_walks() {
     fs::write(root.join("a"), b"abc").unwrap();
     fs::write(nested.join("b"), b"de").unwrap();
     let mut budget = 1;
-    let Listed::Ok(bytes, subs) = scan_dir(&wide_path(&root), &mut budget, &|| false) else { panic!("root not listed") };
+    let Listed::Ok(bytes, subs) = scan_dir(&wide_path(&root), &mut budget, || false) else { panic!("root not listed") };
     assert_eq!((bytes, subs.len(), budget), (3, 1, 0)); // the budget ran out on the first directory
-    let Listed::Ok(bytes, subs) = scan_dir(&subs[0], &mut budget, &|| false) else { panic!("subfolder not listed") };
+    let Listed::Ok(bytes, subs) = scan_dir(&subs[0], &mut budget, || false) else { panic!("subfolder not listed") };
     assert_eq!((bytes, subs.len(), budget), (2, 0, 31)); // the walk yielded to the other threads, 31 directories left to go
     let calls = std::cell::Cell::new(0);
-    let cancelled = scan_dir(&wide_path(&root), &mut budget, &|| calls.replace(calls.get() + 1) > 2);
+    let cancelled = scan_dir(&wide_path(&root), &mut budget, || calls.replace(calls.get() + 1) > 2);
     assert!(matches!(cancelled, Listed::Cancelled));
-    assert!(matches!(scan_dir(&wide_path(&root.join("gone")), &mut budget, &|| false), Listed::Unreadable));
+    assert!(matches!(scan_dir(&wide_path(&root.join("gone")), &mut budget, || false), Listed::Unreadable));
     fs::remove_file(nested.join("b")).unwrap();
     fs::remove_file(root.join("a")).unwrap();
     fs::remove_dir(nested).unwrap();
