@@ -124,7 +124,7 @@ pub(super) unsafe fn frame(hwnd: HWND) {
     set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
     set(35, t.side); // caption colour: one surface with the sidebar
     set(36, t.fg); // caption text
-    set(34, t.sep); // border
+    set(34, 0xfffffffe); // border
     set(33, if t.square { 1 } else { 2 }); // corners: square / round
 }
 
@@ -264,6 +264,7 @@ unsafe fn picture(dc: HDC, r: RECT, d: i32, source: (Option<std::path::PathBuf>,
 
 pub(super) unsafe fn paint(hwnd: HWND) {
     unsafe {
+        hover::invalidate();
         refresh_fonts();
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
@@ -333,7 +334,13 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 winrust_common::style::backdrop(mem, rc, a.dpi as f32 / 96.0);
             }
             if a.home {
-                paint_home(mem, a, &t, cw);
+                let clip=SaveDC(mem);
+                IntersectClipRect(mem,0,p(view_mode::header()),cw,ch);
+                if !hover::prepare(mem,a,cw,ch,|dc|paint_home(dc,a,&t,cw,ch)){
+                    paint_home(mem,a,&t,cw,ch);
+                }
+                RestoreDC(mem,clip);
+                view_mode::draw(mem,a,&t,cw);
             } else if sec_home {
                 security::paint_home(mem, a, &t, cw, ch);
             } else if let Some(pg) = a.pages.get(a.page) {
@@ -697,7 +704,7 @@ pub(super) unsafe fn paint(hwnd: HWND) {
                 }
             }
         });
-        BitBlt(dc, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        super::pulse::present(dc,mem,cw,ch);
         SelectObject(mem, old);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
@@ -721,43 +728,56 @@ pub(super) fn title_icon(cw: i32, dpi: i32) -> (f32, f32, f32) {
 }
 
 /// The grid of pages: tiles rise in one after another, lift under the pointer and sink when pressed.
-unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32) {
+unsafe fn paint_home(mem: HDC, a: &App, t: &Theme, cw: i32,ch:i32) {
     unsafe {
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
-        let [body, title, ..] = a.fonts;
+        let [body, ..] = a.fonts;
         let rd = |v: i32| if t.square { 0 } else { p(v) };
         let scroll = home::FX.with_borrow_mut(|f| f.scroll(p(a.scroll)));
-        // the cube being glued back is drawn by the pieces, not by its tile
-        let glued = home::FX.with_borrow_mut(|f| f.morph()).filter(|m| !m.2).map(|m| m.0);
-        let head = home::FX.with_borrow_mut(|f| f.appear(0, 0.4));
-        let top = p(22) - scroll - ((1.0 - home::ease_out(head)) * p(16) as f32) as i32;
-        let name = t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定");
-        let hr = RECT { left: 0, top, right: cw, bottom: top + p(56) };
-        text(mem, title, name, hr, mix(t.bg, t.fg, head), DT_CENTER);
+
+
+        let exit=view_mode::exit_rect(cw,ch,a.dpi);
+        let saved=SaveDC(mem);
+        IntersectClipRect(mem,0,p(view_mode::header()),cw,exit.top);
         for (i, (pg, r)) in a.pages.iter().zip(home::tiles(a.pages.len(), cw, a.dpi)).enumerate() {
-            let (ap, (lit, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.hover == Some(i) || a.focus == Some(i))));
+            let (ap, (focus, press)) = home::FX.with_borrow_mut(|f| (f.appear(i, 0.42), f.tile(i, a.focus == Some(i))));
+            let lit=focus.max(hover::level(i));
             let e = home::ease_out(ap);
-            let dy = -scroll + ((1.0 - e) * p(40) as f32 - lit * p(6) as f32 + press * p(4) as f32) as i32;
-            let grow = (lit * p(3) as f32 - press * p(7) as f32 - (1.0 - e) * p(12) as f32) as i32;
-            let c = RECT { left: r.left - grow, top: r.top + dy - grow, right: r.right + grow, bottom: r.bottom + dy + grow };
-            let d = rd(18) * 2;
-            // the shadow deepens as the tile lifts
-            for k in [3, 2, 1] {
-                let s = p(4 * k);
-                home::veil(mem, RECT { left: c.left - s / 3, top: c.top + s, right: c.right + s / 3, bottom: c.bottom + s }, 0, 0.09 * lit, d + s);
+            let c=RECT{top:r.top-scroll,bottom:r.bottom-scroll,..r};
+            if c.bottom<=p(view_mode::header()){continue}
+            let label=match pg.title.as_str(){
+                "Power & storage"=>"Power & disks","Windows Update"=>"Updates","Right-click menu"=>"Context menu",
+                "Сведения о системе"=>"О системе","Меню правой кнопки"=>"Меню ПКМ","Центр обновления Windows"=>"Обновления",
+                name=>name,
+            };
+            let compact=view_mode::list();
+            let ink=mix(t.card,t.accent,lit*0.21+press*0.10);
+            shape(mem,c,ink,rd(16));
+            if a.focus==Some(i){
+                shape(mem,RECT{left:c.left+p(2),right:c.left+p(5),top:c.top+p(7),bottom:c.bottom-p(7)},t.accent,rd(3));
             }
-            if a.focus == Some(i) {
-                shape(mem, RECT { left: c.left - p(2), top: c.top - p(2), right: c.right + p(2), bottom: c.bottom + p(2) }, t.accent, d + p(4));
+            let tint=Some(mix(ICONS[i].1,t.fg,0.12+lit*0.18));
+            let cy=((c.top+c.bottom)/2)as f32;
+            if compact{
+                home::icon(mem,i,(c.left+p(19))as f32,cy,p(30)as f32,1.,0.,tint);
+                text(mem,body,label,RECT{left:c.left+p(38),right:c.right-p(24),..c},t.fg,DT_LEFT);
+                text(mem,body,"›",RECT{left:c.right-p(24),right:c.right-p(5),..c},mix(t.dim,t.fg,lit),DT_CENTER);
+            }else if i==12 && c.bottom-c.top<=p(40){
+                let mid=(c.left+c.right)/2;
+                home::icon(mem,i,(mid-p(48))as f32,cy,p(32)as f32,1.,0.,tint);
+                text(mem,body,label,RECT{left:mid-p(30),right:c.right-p(6),..c},t.fg,DT_LEFT);
+            }else{
+                home::icon(mem,i,((c.left+c.right)/2)as f32,(c.top+p(26))as f32,p(42)as f32,1.,0.,tint);
+                text(mem,body,label,RECT{left:c.left+p(4),right:c.right-p(4),top:c.bottom-p(32),bottom:c.bottom-p(5)},t.fg,DT_CENTER);
             }
-            shape(mem, c, mix(t.card, t.fg, 0.055 * lit), d);
-            let size = p(54) as f32 * (1.0 + 0.13 * lit) * (0.6 + 0.4 * home::ease_back(ap));
-            let mx = (c.left + c.right) as f32 / 2.0;
-            if glued != Some(i) {
-                home::icon(mem, i, mx, (c.top + p(48)) as f32 - lit * p(2) as f32, size, 1.0, press, t.square.then_some(mix(t.dim, t.accent, lit)));
-            }
-            text(mem, body, &pg.title, RECT { left: c.left + p(8), top: c.bottom - p(40), right: c.right - p(8), bottom: c.bottom - p(12) }, mix(mix(t.dim, t.fg, 0.75), t.fg, lit), DT_CENTER);
-            home::veil(mem, c, t.bg, 1.0 - e, d);
+            home::veil(mem, c, t.bg, 1.0 - e, rd(16));
         }
+        RestoreDC(mem,saved);
+        let lit=hover::level(view_mode::EXIT);
+        let accent=rgb(232,87,98);
+        shape(mem,exit,mix(t.card,accent,0.07+0.20*lit),rd(16));
+        let label=t!("Выход","Exit",ja:"終了",pt:"Sair",zh:"退出",es:"Salir",de:"Schließen",fr:"Quitter",tr:"Çıkış",tw:"離開",ko:"닫기");
+        text(mem,body,label,exit,mix(t.fg,accent,0.35+lit*0.25),DT_CENTER);
     }
 }
 
@@ -770,4 +790,34 @@ pub(super) fn bar(cw: i32, ch: i32, dpi: i32) -> (RECT, RECT) {
     let r = RECT { left: l, top: ch - p(78), right: l + w, bottom: ch - p(24) };
     let e = RECT { left: r.left + w * 11 / 20, top: r.top + p(12), right: r.right - p(12), bottom: r.bottom - p(12) };
     (r, e)
+}
+
+
+pub(super) unsafe fn pulse_frame(hwnd: HWND) {
+    unsafe {
+        if !super::pulse::active() { return; }
+        if IsIconic(hwnd)!=0 || IsWindowVisible(hwnd)==0 {
+            super::pulse::stop(hwnd);
+            InvalidateRect(hwnd,std::ptr::null(),0);
+            return;
+        }
+        if GetUpdateRect(hwnd,std::ptr::null_mut(),0)==0 {
+            if let Some((bmp,w,h))=SURFACE.get() {
+                let dc=GetDC(hwnd);
+                if !dc.is_null() {
+                    let mem=CreateCompatibleDC(dc);
+                    let old=SelectObject(mem,bmp);
+                    if APP.with_borrow(|a|a.home) {hover::compose(mem);}
+                    super::pulse::present(dc,mem,w,h);
+                    SelectObject(mem,old);
+                    DeleteDC(mem);
+                    ReleaseDC(hwnd,dc);
+                }
+            }
+        }
+        if super::pulse::finished() {
+            super::pulse::stop(hwnd);
+            InvalidateRect(hwnd,std::ptr::null(),0);
+        }
+    }
 }

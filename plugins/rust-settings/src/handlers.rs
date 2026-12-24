@@ -45,7 +45,16 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             }
             return 0; // rows under an open list do not light up
         }
-        let tile = tile_under(rc.right, x, y);
+        let tile = tile_under(rc.right, rc.bottom, x, y);
+        if APP.with_borrow(|a|a.home){
+            let focused=APP.with_borrow_mut(|a|{
+                a.hover=tile;
+                tile.is_some() && a.focus.take().is_some()
+            });
+            hover::motion(hwnd,Some((x,y)),tile,rc.right);
+            if focused{InvalidateRect(hwnd,null(),0);}
+            return 0
+        }
         let (changed, on_back) = APP.with_borrow_mut(|a| {
             let now = if a.home {
                 tile
@@ -96,7 +105,8 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 KillTimer(hwnd, MSG_TIMER);
             }
         });
-        if let Some(i) = tile_under(rc.right, x, y) {
+        if view_mode::hit(hwnd,rc.right,x,y){return 0;}
+        if let Some(i) = tile_under(rc.right, rc.bottom, x, y) {
             home::FX.with_borrow_mut(|f| f.pressed = Some(i));
             SetCapture(hwnd);
         }
@@ -214,18 +224,16 @@ pub(super) unsafe fn on_keydown(hwnd: HWND, wp: WPARAM) -> LRESULT {
             k @ (VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_RETURN | VK_SPACE) if APP.with_borrow(|a| a.home && a.pending == 0 && a.prompt.is_none()) => {
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
+                hover::clear();
                 let open = APP.with_borrow_mut(|a| {
-                    let (n, cols) = (a.pages.len(), home::columns(rc.right, a.dpi));
-                    let Some(at) = a.focus else {
-                        a.focus = Some(a.page); // the first key only shows where the focus is
-                        return matches!(k, VK_RETURN | VK_SPACE).then_some(a.page);
-                    };
-                    match k {
-                        VK_LEFT => a.focus = Some(at.saturating_sub(1)),
-                        VK_RIGHT => a.focus = Some((at + 1).min(n - 1)),
-                        VK_UP => a.focus = Some(if at >= cols { at - cols } else { at }),
-                        VK_DOWN => a.focus = Some((at + cols).min(n - 1)),
-                        _ => return Some(at),
+                    let grid=home::tiles(a.pages.len(),rc.right,a.dpi);
+                    if matches!(k,VK_RETURN|VK_SPACE){return Some(a.focus.unwrap_or(a.page))}
+                    let next=a.focus.map_or(a.page,|at|home::neighbor(&grid,at,k));
+                    a.focus=Some(next);
+                    if let Some(r)=grid.get(next){
+                        let top=r.top*96/a.dpi-8-view_mode::header();
+                        let bottom=(r.bottom-rc.bottom)*96/a.dpi+view_mode::FOOT+6;
+                        a.scroll=a.scroll.min(top).max(bottom).max(0);
                     }
                     None
                 });

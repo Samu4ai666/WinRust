@@ -39,6 +39,7 @@ pub(super) fn ease_out(t: f32) -> f32 {
 }
 
 /// Overshoots a little before settling.
+#[cfg(test)]
 pub(super) fn ease_back(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0) - 1.0;
     1.0 + 2.2 * t * t * t + 1.2 * t * t
@@ -50,7 +51,7 @@ pub(super) fn approach(v: f32, target: f32, dt: f32, speed: f32) -> f32 {
     if (target - n).abs() < 0.004 { target } else { n }
 }
 
-fn animations() -> bool {
+pub(super) fn animations() -> bool {
     let mut on: i32 = 1;
     unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as _, 0) };
     on != 0
@@ -81,6 +82,7 @@ impl Fx {
     }
     /// A new view appears; with `morph` the cube of a tile breaks apart or comes together.
     pub(super) fn enter(&mut self, morph: Option<(usize, bool)>) {
+        hover::clear();
         self.shown = None;
         self.morph = morph.map(|(i, opening)| (Instant::now(), i, opening));
         self.morph_start = true;
@@ -164,32 +166,90 @@ pub(super) fn burst(t: f32) -> f32 {
     if t < 0.22 { 0.05 * t / 0.22 } else { 0.05 + 0.95 * ease_out((t - 0.22) / 0.78) }
 }
 
-/// The tiles of the home grid (device px, not scrolled): four, three or two in a line.
-pub(super) fn tiles(n: usize, cw: i32, dpi: i32) -> Vec<RECT> {
-    let p = |v: i32| v * dpi / 96;
-    let cols = columns(cw, dpi) as i32;
-    let w = ((cw - p(48)) / cols).min(p(232));
-    let left = (cw - w * cols) / 2;
-    (0..n as i32)
-        .map(|i| {
-            let (x, y) = (left + (i % cols) * w, p(98) + (i / cols) * p(136));
-            RECT { left: x + p(7), top: y + p(7), right: x + w - p(7), bottom: y + p(129) }
-        })
-        .collect()
-}
+// Visual order is independent of page IDs, deep links and icon indices.
+const ORDER: [usize;13] = [0,1,2,3,4,5,6,7,8,11,9,12,10];
+
+const FOUR_WIDE: [usize;13] = [0,1,2,3,4,5,6,7,9,8,11,10,12];
 
 pub(super) fn columns(cw: i32, dpi: i32) -> usize {
-    let w = cw * 96 / dpi.max(1);
-    if w >= 800 { 4 } else if w >= 560 { 3 } else { 2 }
+    let logical = cw * 96 / dpi.max(1);
+    if (600..728).contains(&logical){4}else{((logical - 24) / 176).clamp(1,10) as usize}
+}
+
+pub(super) fn tiles(n: usize, cw: i32, dpi: i32) -> Vec<RECT> {
+    let p = |v:i32| v * dpi / 96;
+    if view_mode::list(){
+        let margin=p(6);
+        let mut rows=vec![RECT::default();n];
+        for i in 0..n{
+            let top=p(view_mode::header()+6+36*i as i32);
+            let id=if n==ORDER.len(){FOUR_WIDE[i]}else{i};
+            rows[id]=RECT{left:margin,right:cw-margin,top,bottom:top+p(34)};
+        }
+        return rows
+    }
+    let cols = columns(cw,dpi).min(n.max(1));
+    if n==13 && cols==4 {
+        let span=cw-p(6);
+        let mut out=vec![RECT::default();13];
+        for (slot,&id) in FOUR_WIDE.iter().enumerate(){
+            let col=(slot%4) as i32;
+            let top=p(view_mode::header()+6+82*(slot/4) as i32);
+            out[id]=if slot==12{
+                RECT{left:p(6),right:cw-p(6),top,bottom:top+p(38)}
+            }else{
+                RECT{left:p(6)+span*col/4,right:span*(col+1)/4,top,bottom:top+p(76)}
+            };
+        }
+        return out
+    }
+    let order=if cols==4 {&FOUR_WIDE}else{&ORDER};
+    let width = ((cw-p(24))/cols as i32).clamp(1,p(232).max(1));
+    let mut out = vec![RECT::default();n];
+    let mut start=0;
+    let mut y=p(20+view_mode::header());
+    while start<n {
+        let left=n-start;
+        // Four columns leave System Info centered in its own final row.
+        let count=if n==ORDER.len() && cols>=3 && cols!=4 && left>cols {
+            if left<=cols+2 {left-3}
+            else if cols==3 && left==7 {2}
+            else {cols}
+        }else{left.min(cols)};
+        let margin=(cw-width*count as i32)/2;
+        let gap=p(7).min((width-1)/2);
+        for j in 0..count {
+            let slot=start+j;
+            let id=if n==ORDER.len(){order[slot]}else{slot};
+            let x=margin+j as i32*width;
+            out[id]=RECT{left:x+gap,top:y,right:x+width-gap,bottom:y+p(122)};
+        }
+        start+=count;
+        y+=p(140);
+    }
+    out
+}
+
+pub(super) fn neighbor(rects:&[RECT],at:usize,key:u16)->usize{
+    let Some(r)=rects.get(at) else{return 0};
+    let dx=|b:&RECT| (b.left+b.right).abs_diff(r.left+r.right);
+    rects.iter().enumerate().filter(|(_,b)|match key{
+        VK_LEFT=>b.top==r.top && b.left<r.left,
+        VK_RIGHT=>b.top==r.top && b.left>r.left,
+        VK_UP=>b.top<r.top,
+        VK_DOWN=>b.top>r.top,
+        _=>false,
+    }).min_by_key(|(_,b)|(b.top.abs_diff(r.top),dx(b))).map_or(at,|(i,_)|i)
 }
 
 /// The most the home grid can be scrolled (logical px).
 pub(super) fn home_max_scroll(n: usize, cw: i32, ch: i32, dpi: i32) -> i32 {
-    let end = tiles(n, cw, dpi).last().map_or(0, |r| r.bottom * 96 / dpi.max(1));
-    (end + 24 - ch * 96 / dpi.max(1)).max(0)
+    let end = tiles(n, cw, dpi).iter().map(|r| r.bottom * 96 / dpi.max(1)).max().unwrap_or(0);
+    (end + view_mode::FOOT + if view_mode::list()||columns(cw,dpi)==4{6}else{20} - ch * 96 / dpi.max(1)).max(0)
 }
 
 pub(super) fn tile_at(n: usize, cw: i32, dpi: i32, scroll: i32, x: i32, y: i32) -> Option<usize> {
+    if y<view_mode::header()*dpi/96{return None}
     let y = y + scroll * dpi / 96;
     tiles(n, cw, dpi).iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
@@ -341,7 +401,11 @@ pub(super) unsafe fn icon(dc: HDC, i: usize, cx: f32, cy: f32, s: f32, alpha: f3
         if let Some(ink) = mono {
             let k = s * 0.62 / 24.0;
             let c = argb(ink, alpha);
-            glyph(g, i, cx - 12.0 * k, cy - 12.0 * k, k, c, c);
+            let lines=if GLYPHS.get(i).is_some_and(|gl|gl.cut){
+                let l=(ink&255)*299+((ink>>8)&255)*587+((ink>>16)&255)*114;
+                argb(if l>126000 {0x141414}else{0xffffff},alpha)
+            }else{c};
+            glyph(g, i, cx - 12.0 * k, cy - 12.0 * k, k, c, lines);
         } else {
             cube(g, i, cx - s / 2.0, cy - s / 2.0, s, alpha, press);
         }
@@ -405,8 +469,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn responsive_home_keeps_page_ids() {
+        assert_eq!(PAGE_KEYS.len(),GLYPHS.len());
+        for dpi in [96,120,144,192] {
+            for w in (300..=3840).step_by(7) {
+                let cw=w*dpi/96;
+                let t=tiles(13,cw,dpi);
+                for (i,r) in t.iter().enumerate(){
+                    assert!(r.left>=0 && r.right<=cw && r.right>r.left);
+                    assert!(t[i+1..].iter().all(|b|b.left>=r.right || b.right<=r.left || b.top>=r.bottom || b.bottom<=r.top));
+                    assert_eq!(tile_at(13,cw,dpi,0,(r.left+r.right)/2,(r.top+r.bottom)/2),Some(i));
+                }
+                if columns(cw,dpi)==4 {
+                    let mut levels:Vec<_>=t.iter().map(|r|r.top).collect();
+                    levels.sort_unstable();
+                    levels.dedup();
+                    assert_eq!(levels.iter().map(|y|t.iter().filter(|r|r.top==*y).count()).collect::<Vec<_>>(),[4,4,4,1]);
+                    assert_eq!(t[12].top,levels[3]);
+                    assert!((t[12].left+t[12].right-cw).abs()<=1);
+                    assert_eq!(neighbor(&t,8,VK_DOWN),12);
+                    assert_eq!(neighbor(&t,9,VK_RIGHT),8);
+                    assert_eq!(neighbor(&t,11,VK_RIGHT),10);
+                }else if columns(cw,dpi)>=3 {
+                    assert_eq!(neighbor(&t,9,VK_RIGHT),12);
+                    assert_eq!(neighbor(&t,12,VK_RIGHT),10);
+                    assert_eq!(t[12].top,t.iter().map(|r|r.top).max().unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn home_tiles_are_hit_where_they_are_drawn() {
-        for (cw, dpi, cols) in [(940, 96, 4), (700, 96, 3), (1410, 144, 4), (400, 96, 2)] {
+        for (cw, dpi, cols) in [(940, 96, 5), (700, 96, 4), (1410, 144, 5), (400, 96, 2)] {
             let t = tiles(11, cw, dpi);
             assert_eq!(columns(cw, dpi), cols);
             for (i, r) in t.iter().enumerate() {

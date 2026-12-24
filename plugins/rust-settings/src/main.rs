@@ -22,6 +22,9 @@ extern crate winrust_common;
 mod glyphs;
 mod handlers;
 mod home;
+mod hover;
+mod pulse;
+mod view_mode;
 use handlers::*;
 mod audio;
 mod bt;
@@ -331,7 +334,7 @@ const ICONS: [(&str, u32); 13] = [
     ("\u{E8FD}", rgb(255, 159, 10)),
     ("\u{E83D}", rgb(48, 176, 199)),
     ("\u{E765}", rgb(50, 173, 230)),
-    ("\u{E946}", rgb(142, 142, 147)),
+    ("\u{E946}", rgb(68, 106, 224)),
 ];
 
 const ROW_H: i32 = 52;
@@ -408,7 +411,34 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_ERASEBKGND => 1,
+            WM_NCHITTEST=>{
+                let mut pt=POINT{x:(lp&65535)as i16 as i32,y:(lp>>16)as i16 as i32};
+                ScreenToClient(hwnd,&mut pt);
+                let mut r=RECT::default();
+                GetClientRect(hwnd,&mut r);
+                if view_mode::drag(r.right,pt.x,pt.y){HTCAPTION as isize}else{HTCLIENT as isize}
+            }
+            WM_NCLBUTTONDBLCLK=>0,
+            WM_SYSCOMMAND if matches!((wp&0xfff0) as u32,SC_SIZE|SC_MAXIMIZE)=>0,
+            pulse::MESSAGE => { pulse::start(hwnd); 0 }
+            WM_TIMER if wp==pulse::TIMER => {draw::pulse_frame(hwnd);0}
+            WM_SHOW_SETTINGS => {
+                if APP.with_borrow(|a|a.pending==0 && a.prompt.is_none() && a.edit==0) {
+                    if wp==0 {
+                        if !APP.with_borrow(|a|a.home) {
+                            if !security::is_home(){security::close_view();}
+                            go_home(hwnd);
+                        }
+                    } else if wp<=PAGE_KEYS.len() {
+                        goto(hwnd,wp-1);
+                    }
+                }
+                pulse::start(hwnd);
+                0
+            }
             WM_SIZE | WM_SETTINGCHANGE => {
+                view_mode::round(hwnd);
+                hover::clear();
                 clamp_scroll(hwnd, 0);
                 let (ed, dpi) = APP.with_borrow(|a| (a.edit, a.dpi));
                 let search = GetDlgItem(hwnd, APP_SEARCH);
@@ -516,6 +546,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_MOUSEWHEEL => {
+                hover::clear();
                 let by = home::FX.with_borrow_mut(|f| f.wheel((wp >> 16) as i16));
                 APP.with_borrow_mut(|a| a.hover = None);
                 clamp_scroll(hwnd, by);
@@ -578,6 +609,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 SetTimer(hwnd, 2, 4000, None);
                 0
             }
+            hover::FRAME => {hover::tick(hwnd);0}
+            WM_TIMER if wp==hover::FALLBACK => {hover::tick(hwnd);0}
             WM_TIMER => {
                 // the countdown of an unconfirmed display change: at 0 it goes back by itself
                 if APP.with_borrow_mut(|a| (a.pending > 0).then(|| a.pending -= 1).is_some_and(|_| a.pending == 0)) {
@@ -588,6 +621,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_MOUSEMOVE => on_mousemove(hwnd, lp),
+            WM_MOUSELEAVE if APP.with_borrow(|a|a.home)=>{
+                APP.with_borrow_mut(|a|a.hover=None);
+                hover::motion(hwnd,None,None,0);
+                0
+            }
             WM_MOUSELEAVE => {
                 let back = home::FX.with_borrow_mut(|f| std::mem::take(&mut f.back_hover));
                 if APP.with_borrow_mut(|a| a.hover.take().is_some()) || back {
@@ -620,12 +658,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 0
             }
             WM_LBUTTONDOWN => on_lbuttondown(hwnd, lp),
+            WM_RBUTTONUP if APP.with_borrow(|a|a.home)=>{view_mode::menu(hwnd,false);0}
+            WM_KEYDOWN if APP.with_borrow(|a|a.home) && (wp as u16==VK_APPS || (wp as u16==VK_F10 && GetKeyState(VK_SHIFT as i32)<0))=>{view_mode::menu(hwnd,true);0}
             WM_RBUTTONUP => {
                 wifi_menu(hwnd, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
                 0
             }
             WM_KEYDOWN => on_keydown(hwnd, wp),
             WM_DESTROY => {
+                RemovePropW(hwnd,wide(pulse::PROP).as_ptr());
+                pulse::stop(hwnd);
+                hover::clear();
                 // closed during the countdown: nobody confirmed the new display settings
                 if APP.with_borrow(|a| a.pending > 0) {
                     display::revert();
@@ -644,6 +687,31 @@ fn start_page(arg: Option<&str>) -> Option<usize> {
     (!a.is_empty() && !a.eq_ignore_ascii_case("ms-settings:")).then(|| page_for(a))
 }
 
+
+const WM_SHOW_SETTINGS:u32=WM_APP+0x511;
+// Only page indices cross the process boundary. Helpers never enter this path.
+fn reuse_window(page:Option<usize>)->bool {
+    unsafe {
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let guard=CreateMutexW(null(),1,wide(r"Local\WinRust.Settings.Grid.v1").as_ptr());
+        let exists=GetLastError()==ERROR_ALREADY_EXISTS;
+        if guard.is_null() || !exists {return false} // keep the first handle for process lifetime
+        CloseHandle(guard);
+        let class=wide("WinRustSettings");
+        for _ in 0..150 {
+            let win=FindWindowW(class.as_ptr(),null());
+            if !win.is_null() {
+                if IsIconic(win)!=0 {ShowWindowAsync(win,SW_RESTORE);}
+                SetForegroundWindow(win);
+                PostMessageW(win,WM_SHOW_SETTINGS,page.map_or(0,|i|i+1),0);
+                return true
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        false
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--sec") {
@@ -658,6 +726,8 @@ fn main() {
             return ext::set_night(k.parse().unwrap_or(0));
         }
     }
+    let start=start_page(args.get(1).map(String::as_str));
+    if reuse_window(start){return}
     audio::init();
     unsafe {
         let (mut token, mut input): (usize, windows_sys::Win32::Graphics::GdiPlus::GdiplusStartupInput) = (0, std::mem::zeroed());
@@ -665,18 +735,21 @@ fn main() {
         windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let start = start_page(std::env::args().nth(1).as_deref());
+
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start.unwrap_or(0), dpi, lay));
         refresh_fonts();
         let (inst, class) = (GetModuleHandleW(null()), wide("WinRustSettings"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
-        let p = winrust_common::place::centered(940 * dpi / 96, 620 * dpi / 96);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
+        view_mode::load();
+        let (w,h)=if start.is_some(){view_mode::detail_size(dpi)}else{view_mode::size(view_mode::list(),dpi)};
+        let p = winrust_common::place::centered(w,h);
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры WinRust", "WinRust Settings", ja: "設定", pt: "Configurações", zh: "设置", es: "Configuración", de: "Einstellungen", fr: "Paramètres", tr: "Ayarlar", tw: "設定")).as_ptr(), WS_POPUP | WS_SYSMENU | WS_VISIBLE | WS_CLIPCHILDREN, p.x, p.y, p.w, p.h, null_mut(), null_mut(), inst, null());
         frame(hwnd);
         winrust_common::icons::apply(hwnd, 1);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
+        SetPropW(hwnd,wide(pulse::PROP).as_ptr(),1usize as HANDLE);
         wifi::watch(hwnd);
         if let Some(page) = start {
             goto(hwnd, page); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
