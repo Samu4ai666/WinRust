@@ -818,9 +818,13 @@ unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::start_pins::S
 }
 
 unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HFONT, over: Option<Act>) {
+    let over=keynav::action().filter(|a|matches!(a,Act::Power(_)|Act::PowerNo|Act::PowerGo(_))).or(over);
     let n = power_order().len() as i32;
     for (rc, a) in power_rects(w, h) {
         let key = rc.top * 4096 + rc.left + 1_000_000;
+        if keynav::action()==Some(a){
+            fill(dc,RECT{top:rc.bottom+sc(2),bottom:rc.bottom+sc(5),left:rc.left+sc(4),right:rc.right-sc(4)},pal().accent,sc(2));
+        }
         match a {
             Act::Power(p) => {
                 glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
@@ -894,6 +898,9 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     if store_on() {
         let (sr, sa) = (r(20, 66, w - 20, 118), Act::Store);
         let amount = row_hover::level(sa, hot(sa));
+        if keynav::get()==keynav::Focus::Store{
+            fill(dc,RECT{top:sr.bottom+sc(1),bottom:sr.bottom+sc(4),left:sr.left+sc(10),right:sr.right-sc(10)},pal().accent,sc(2));
+        }
         if amount > 0.001 {
             fill(dc, sr, mix(pal().bg, mix(card, pal().accent, 0.12), amount), sc(12));
         }
@@ -971,7 +978,7 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     }),
                     _ => 0.0,
                 };
-                let sel = *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let sel = keynav::selected() && *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if pulse > 0.0 || sel {
                     BUSY.set(BUSY.get() || pulse > 0.0);
@@ -992,7 +999,7 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
                     if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                 });
-                let sel = (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let sel = keynav::selected() && (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if pulse > 0.0 || sel {
                     BUSY.set(BUSY.get() || pulse > 0.0);

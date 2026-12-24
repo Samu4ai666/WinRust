@@ -1,6 +1,6 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
-mod row_hover; mod appicons;
+mod keynav; mod row_hover; mod appicons;
 mod start;
 mod start_pins_ui;
 mod radio;
@@ -1134,6 +1134,7 @@ fn open_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>) {
         NOTE.set(String::new());
         CONFIRM.set(-1);
         row_hover::reset(); OVER.set(None);
+        keynav::set(keynav::Focus::Search);
         let mut start_pt:POINT=zeroed();
         let seed_start=k==Kind::Start && GetCursorPos(&mut start_pt)!=0;
         if k == Kind::Cal {
@@ -1664,10 +1665,12 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         // lock, sleep, hibernate, restart and shut down ask first (two buttons in place of the icons); nothing happens
         // before the red one is pressed
         Act::Power(p) if !crate::mac() => {
+            keynav::set(keynav::Focus::Cancel);
             CONFIRM.set(p as i32);
             row_hover::reset(); OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
         }
         Act::PowerNo => {
+            keynav::set(keynav::Focus::Search);
             CONFIRM.set(-1);
             row_hover::reset(); OVER.set(None);
         }
@@ -1734,6 +1737,8 @@ impl QuickState {
 // ---------- window proc ----------
 
 unsafe fn query_changed(hw: HWND) {
+    if asks_power(){CONFIRM.set(-1);}
+    keynav::set(keynav::Focus::Search);
     close_pin_group(hw, false);
     cancel_pin_drag(true);
     QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
@@ -1943,6 +1948,9 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
         }
         WM_LBUTTONDOWN => {
+            if k==Kind::Start && !crate::mac() && !asks_power() && keynav::get()!=keynav::Focus::Search{
+                keynav::set(keynav::Focus::Search);InvalidateRect(hw,null(),0);
+            }
             let hit = act_at(k, x, y);
             if CTX.with_borrow(|c| c.is_some()) && !matches!(hit, Some((_, Act::Ctx(_)))) {
                 CTX.set(None); // a click beside the open menu only closes it
@@ -2135,7 +2143,10 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 CTX.set(None);
             } else if PASS.with_borrow(|p| p.is_some()) {
                 PASS.set(None);
+            } else if k==Kind::Start && asks_power(){
+                run_act(Act::PowerNo,zeroed(),0);
             } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
+                keynav::set(keynav::Focus::Search);
                 QUERY.set(String::new()); // Esc clears the search first, the next one closes
                 ime::reset_query_caret();
                 QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
@@ -2160,6 +2171,8 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 InvalidateRect(hw, null(), 0);
             }
         }
+        WM_KEYDOWN if k==Kind::Start && !crate::mac() && OPEN_PIN_GROUP.get().is_none()
+            && !ime::composing() && keynav::key(hw,wp as u16) => {return 0;}
         WM_KEYDOWN if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() && QUERY.with_borrow(|q| !q.is_empty())
             && matches!(wp as u16, VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_DELETE) => {
             if ime::composing() {
@@ -2197,6 +2210,7 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_CHAR => {
             let c = wp as u32;
+            if k==Kind::Start && !crate::mac() && c==9{return 0;}
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
             } else if k == Kind::Cal && !CAL_MINI.get() {
@@ -2244,6 +2258,12 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                             return 0;
                         }
                     } else if !crate::mac() {
+                        if asks_power() && keynav::action().is_none(){keynav::set(keynav::Focus::Cancel);}
+                        if let Some(act)=keynav::action(){
+                            if lp & (1isize<<30)==0 {run_act(act,zeroed(),0);InvalidateRect(hw,null(),0);}
+                            return 0;
+                        }
+                        if !keynav::selected(){return 0}
                         if activate_start_sel(size(Kind::Start).0) {
                             close();
                             return 0;
