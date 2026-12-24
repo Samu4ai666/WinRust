@@ -187,16 +187,16 @@ fn fast_pass(){
 }
 
 // Two offscreen states and one scratch surface for the visible Start list.
-struct Surface(HDC,HBITMAP,HGDIOBJ);
+struct Surface(HDC,HBITMAP,HGDIOBJ,*mut u8,i32,i32);
 impl Surface {
     unsafe fn new(src:HDC,w:i32,h:i32)->Option<Self>{
         let dc=CreateCompatibleDC(src);
         if dc.is_null(){return None}
-        let (bmp,_)=crate::mac::dib(src,w,h);
+        let (bmp,bits)=crate::mac::dib(src,w,h);
         if bmp.is_null(){DeleteDC(dc);return None}
         let old=SelectObject(dc,bmp);
         if old.is_null(){DeleteObject(bmp);DeleteDC(dc);return None}
-        Some(Self(dc,bmp,old))
+        Some(Self(dc,bmp,old,bits.cast(),w,h))
     }
 }
 impl Drop for Surface {
@@ -234,6 +234,8 @@ unsafe fn compose(dst:HDC)->bool{
         let stamp=now_ms();
         let now=stamp.saturating_sub(CHANGE.get());
         let target=OVER.get();
+        #[cfg(any(target_arch="x86_64",all(target_arch="aarch64",target_feature="neon")))]
+        let mut synced=false;
         for (rc,id,last) in &mut l.rows{
             let on=target==Some(*id);
             let f=FADES.with_borrow(|v|v.iter().find(|p|p.0==*id).map_or(if on{1.}else{0.},|p|intensity(*id,p.1,on,now)));
@@ -242,11 +244,31 @@ unsafe fn compose(dst:HDC)->bool{
             if a==*last || (a!=0 && a!=255 && a.abs_diff(*last)<4){continue}
             let (x,y,w,h)=(rc.left,rc.top,rc.right-rc.left,rc.bottom-rc.top);
             let src=if a==0{l.cold.0}else if a==255{l.hot.0}else{
+                #[cfg(any(target_arch="x86_64",all(target_arch="aarch64",target_feature="neon")))]
+                let direct=if x>=0 && y>=0 && w>0 && h>0
+                    && [&l.cold,&l.hot,&l.tmp].iter().all(|s|!s.3.is_null() && s.4==l.tmp.4 && rc.right<=s.4 && rc.bottom<=s.5){
+                    // These top-down 32-bit DIBs are private to the UI thread.
+                    // Complete any pending GDI reads before reusing the scratch pixels.
+                    if !synced {synced=GdiFlush()!=0;}
+                    if synced{
+                        let stride=l.tmp.4 as usize*4;
+                        let off=y as usize*stride+x as usize*4;
+                        mix_scanlines(l.cold.3.add(off),l.hot.3.add(off),l.tmp.3.add(off),stride,w as usize*4,h as usize,a);
+                    }
+                    synced
+                }else{false};
+                #[cfg(not(any(target_arch="x86_64",all(target_arch="aarch64",target_feature="neon"))))]
+                let direct=false;
+                if !direct{
                 if BitBlt(l.tmp.0,x,y,w,h,l.cold.0,x,y,SRCCOPY)==0{return false}
                 if AlphaBlend(l.tmp.0,x,y,w,h,l.hot.0,x,y,w,h,BLENDFUNCTION{BlendOp:0,BlendFlags:0,SourceConstantAlpha:a,AlphaFormat:0})==0{return false}
+                }
                 l.tmp.0
             };
             if BitBlt(dst,x,y,w,h,src,x,y,SRCCOPY)==0{return false}
+            // Cached rows can overlap in a custom layout. Flush before the next write.
+            #[cfg(any(target_arch="x86_64",all(target_arch="aarch64",target_feature="neon")))]
+            if src==l.tmp.0{synced=false;}
             *last=a;
         }
         true
@@ -321,5 +343,123 @@ fn store_soft_hover(){
         assert_eq!(intensity(id,a,false,0),a);
         assert_eq!(intensity(id,a,false,105),0.);
         assert_eq!(intensity(Act::App(0),0.,true,t),alpha(0.,true,t));
+    }
+}
+
+// Windows ARM64 provides NEON. Compute round(p/255) exactly for p in 0..=65025.
+// The caller supplies three distinct BGRX surfaces with the same stride and
+// bounds-checked rows. Unaligned loads are allowed; never read past a row.
+#[cfg(all(target_arch="aarch64",target_feature="neon"))]
+unsafe fn mix_scanlines(c:*const u8,h:*const u8,d:*mut u8,stride:usize,width:usize,height:usize,alpha:u8){
+    use std::arch::aarch64::*;
+    let a=vdup_n_u8(alpha);
+    let b=vdup_n_u8(255-alpha);
+    let bias=vdupq_n_u16(128);
+    let blend=|x,y|{
+        let p=vmlal_u8(vmull_u8(x,b),y,a);
+        let q=vaddq_u16(p,bias);
+        vaddhn_u16(q,vshrq_n_u16::<8>(q))
+    };
+    for row in 0..height {
+        let start=row*stride;
+        let mut j=0;
+        while j+16<=width {
+            let i=start+j;
+            let x=vld1q_u8(c.add(i));
+            let y=vld1q_u8(h.add(i));
+            let lo=blend(vget_low_u8(x),vget_low_u8(y));
+            let hi=blend(vget_high_u8(x),vget_high_u8(y));
+            vst1q_u8(d.add(i),vcombine_u8(lo,hi));
+            j+=16;
+        }
+        for i in start+j..start+width {
+            *d.add(i)=((*c.add(i) as u16*(255-alpha as u16)+*h.add(i) as u16*alpha as u16+127)/255) as u8;
+        }
+    }
+}
+// x86-64 guarantees SSE2. Only enter the wider kernel after runtime detection.
+#[cfg(target_arch="x86_64")]
+unsafe fn mix_scanlines(c:*const u8,h:*const u8,d:*mut u8,stride:usize,width:usize,height:usize,alpha:u8){
+    if is_x86_feature_detected!("avx2"){
+        mix_avx2(c,h,d,stride,width,height,alpha);
+    }else{
+        mix_sse2(c,h,d,stride,width,height,alpha);
+    }
+}
+// Blend BGRX bytes with rounded division by 255, matching GDI constant alpha.
+#[cfg(target_arch="x86_64")]
+#[target_feature(enable="avx2")]
+unsafe fn mix_avx2(c:*const u8,h:*const u8,d:*mut u8,stride:usize,width:usize,height:usize,alpha:u8){
+    use std::arch::x86_64::*;
+    let a=_mm256_set1_epi16(alpha as i16);
+    let b=_mm256_set1_epi16(255-alpha as i16);
+    let zero=_mm256_setzero_si256();
+    let blend=|x,y|{
+        let p=_mm256_add_epi16(_mm256_mullo_epi16(x,b),_mm256_mullo_epi16(y,a));
+        _mm256_mulhi_epu16(_mm256_add_epi16(p,_mm256_set1_epi16(128)),_mm256_set1_epi16(257))
+    };
+    for row in 0..height {
+        let start=row*stride;
+        let mut j=0;
+        while j+32<=width {
+            let i=start+j;
+            let x=_mm256_loadu_si256(c.add(i).cast());
+            let y=_mm256_loadu_si256(h.add(i).cast());
+            let lo=blend(_mm256_unpacklo_epi8(x,zero),_mm256_unpacklo_epi8(y,zero));
+            let hi=blend(_mm256_unpackhi_epi8(x,zero),_mm256_unpackhi_epi8(y,zero));
+            _mm256_storeu_si256(d.add(i).cast(),_mm256_packus_epi16(lo,hi));
+            j+=32;
+        }
+        for i in start+j..start+width {
+            *d.add(i)=((*c.add(i) as u16*(255-alpha as u16)+*h.add(i) as u16*alpha as u16+127)/255) as u8;
+        }
+    }
+}
+// Blend BGRX bytes with rounded division by 255, matching GDI constant alpha.
+#[cfg(target_arch="x86_64")]
+#[target_feature(enable="sse2")]
+unsafe fn mix_sse2(c:*const u8,h:*const u8,d:*mut u8,stride:usize,width:usize,height:usize,alpha:u8){
+    use std::arch::x86_64::*;
+    let a=_mm_set1_epi16(alpha as i16);
+    let b=_mm_set1_epi16(255-alpha as i16);
+    let zero=_mm_setzero_si128();
+    let blend=|x,y|{
+        let p=_mm_add_epi16(_mm_mullo_epi16(x,b),_mm_mullo_epi16(y,a));
+        _mm_mulhi_epu16(_mm_add_epi16(p,_mm_set1_epi16(128)),_mm_set1_epi16(257))
+    };
+    for row in 0..height {
+        let start=row*stride;
+        let mut j=0;
+        while j+16<=width {
+            let i=start+j;
+            let x=_mm_loadu_si128(c.add(i).cast());
+            let y=_mm_loadu_si128(h.add(i).cast());
+            let lo=blend(_mm_unpacklo_epi8(x,zero),_mm_unpacklo_epi8(y,zero));
+            let hi=blend(_mm_unpackhi_epi8(x,zero),_mm_unpackhi_epi8(y,zero));
+            _mm_storeu_si128(d.add(i).cast(),_mm_packus_epi16(lo,hi));
+            j+=16;
+        }
+        for i in start+j..start+width {
+            *d.add(i)=((*c.add(i) as u16*(255-alpha as u16)+*h.add(i) as u16*alpha as u16+127)/255) as u8;
+        }
+    }
+}
+#[cfg(any(target_arch="x86_64",all(target_arch="aarch64",target_feature="neon")))]
+#[test]
+fn blend_matches_rounding_and_preserves_edges(){
+    #[cfg(target_arch="x86_64")] let mut baseline=[77u8;512];
+    let c:Vec<u8>=(0..512).map(|i|(i*37) as u8).collect();
+    let h:Vec<u8>=(0..512).map(|i|(i*103+13) as u8).collect();
+    let mut dst=[77u8;512];
+    for a in 0..=255u8{
+        unsafe{mix_scanlines(c.as_ptr().add(4),h.as_ptr().add(4),dst.as_mut_ptr().add(4),128,108,4,a);}
+        #[cfg(target_arch="x86_64")] unsafe{mix_sse2(c.as_ptr().add(4),h.as_ptr().add(4),baseline.as_mut_ptr().add(4),128,108,4,a);}
+        #[cfg(target_arch="x86_64")] assert_eq!(baseline,dst);
+        for i in 0..512{
+            let expected=if (4..112).contains(&(i%128)){
+                ((c[i] as u32*(255-a as u32)+h[i] as u32*a as u32+127)/255) as u8
+            }else{77};
+            assert_eq!(dst[i],expected);
+        }
     }
 }
