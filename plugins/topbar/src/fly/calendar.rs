@@ -87,3 +87,39 @@ pub(super) fn rem_commit() {
         None => REM_TEXT.set(text),
     }
 }
+
+// Snapshot before painting. A notification arriving during paint is picked up
+// on the next tick. Never hold the list lock across a drawing operation.
+#[derive(PartialEq)]
+struct DisplayState {
+    date:(i32,i32,i32,i32,i32),
+    visible:Option<Vec<crate::notif::Note>>,
+}
+thread_local! {
+    static DISPLAY:RefCell<Option<DisplayState>>=const{RefCell::new(None)};
+}
+fn visible(notes:&Option<Vec<crate::notif::Note>>)->Option<&[crate::notif::Note]>{
+    notes.as_deref().map(|v|&v[..v.len().min(crate::notif::ROWS)])
+}
+pub(super) fn remember_display(){
+    let notes=if CAL_MINI.get(){None}else{visible(&crate::notif::LIST.lock().unwrap()).map(|v|v.to_vec())};
+    DISPLAY.set(Some(DisplayState{date:crate::rem::now(),visible:notes}));
+}
+pub(super) fn display_changed()->bool{
+    DISPLAY.with_borrow(|slot|{
+        let Some(old)=slot else{return true};
+        let now=crate::rem::now();
+        if CAL_MINI.get(){return old.date.0!=now.0 || old.date.1!=now.1 || old.date.2!=now.2}
+        old.date!=now || old.visible.as_deref()!=visible(&crate::notif::LIST.lock().unwrap())
+    })
+}
+#[test]
+fn visible_notification_changes(){
+    let mut list=Some((0..5).map(|id|crate::notif::Note{id,app:String::new(),text:String::new()}).collect::<Vec<_>>());
+    let saved=list.clone();
+    list.as_mut().unwrap()[4].text.push('x');
+    assert!(visible(&saved)==visible(&list));
+    list.as_mut().unwrap()[0].text.push('x');
+    assert!(visible(&saved)!=visible(&list));
+    assert!(visible(&None)!=visible(&Some(vec![])));
+}

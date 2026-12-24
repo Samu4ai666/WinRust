@@ -163,7 +163,17 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
     let card = card();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| {
+        if matches!(a,Act::RemAdd|Act::RemDel(_)){
+            glow(dc,rc.top*4096+rc.left+1_000_000,hot(a),rc,from,to,rad);
+        }else{
+            let t=row_hover::level(a,hot(a));
+            if t>0.0 {fill(dc,rc,mix(from,to,t),rad);}
+        }
+    };
+    for (a,rc) in [(Act::CalPrev,rm(CAL_W-84,10,CAL_W-52,42)),(Act::CalNext,rm(CAL_W-48,10,CAL_W-16,42)),(Act::CalToday,rm(16,10,CAL_W-100,42))]{
+        g(a,rc,pal().bg,mix(pal().bg,pal().text,0.08),sc(10));
+    }
         let (y, m) = CAL.get();
         SelectObject(dc, f_title);
         // the month is laid out for CAL_W and zoomed by rm()/mz(): larger in the island's month alone
@@ -185,9 +195,9 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
             let today = (n.0, n.1, n.2) == (y, m, d);
             let round = sc(mz(18));
             if today {
-                fill(dc, cell, pal().accent, round);
+                fill(dc, cell, mix(pal().accent,pal().text,0.12*row_hover::level(Act::CalDay(d),hot(Act::CalDay(d)))), round);
             } else if picked == (y, m, d) {
-                fill(dc, cell, mix(pal().bg, pal().text, 0.14), round); // the day the reminders below are for
+                fill(dc, cell, mix(pal().bg, pal().text, 0.14+0.07*row_hover::level(Act::CalDay(d),hot(Act::CalDay(d)))), round); // the day the reminders below are for
             } else {
                 g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), round);
             }
@@ -249,13 +259,13 @@ pub(super) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_small: HFONT, f_
                 text(dc, t!("Очистить", "Clear all", ja: "すべて消去", pt: "Limpar tudo", zh: "全部清除", es: "Borrar todo", de: "Alle löschen", fr: "Tout effacer", tr: "Hepsini temizle", tw: "全部清除"), clear, pal().dim, DT_CENTER);
                 for (i, n) in list.iter().flatten().take(crate::notif::ROWS).enumerate() {
                     let top = NOTE_Y + 40 + 56 * i as i32;
-                    g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), card, mix(card, pal().text, 0.06), sc(10));
+                    g(Act::NoteOpen(n.id), r(14, top, w - 14, top + 50), pal().bg, mix(card, pal().text, 0.09), sc(10));
                     SelectObject(dc, f_label);
                     text(dc, &n.app, r(24, top + 6, w - 56, top + 24), pal().text, DT_LEFT);
                     SelectObject(dc, f_small);
                     text(dc, &n.text, r(24, top + 26, w - 56, top + 44), pal().dim, DT_LEFT);
                     let x = note_x(w, i as i32);
-                    g(Act::Note(n.id), x, card, mix(card, pal().text, 0.12), sc(14));
+                    g(Act::NoteOpen(n.id), x, pal().bg, mix(card, pal().text, 0.13), sc(14));
                     SelectObject(dc, f_gs);
                     text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
                 }
@@ -818,9 +828,13 @@ unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::start_pins::S
 }
 
 unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HFONT, over: Option<Act>) {
+    let over=keynav::action().filter(|a|matches!(a,Act::Power(_)|Act::PowerNo|Act::PowerGo(_))).or(over);
     let n = power_order().len() as i32;
     for (rc, a) in power_rects(w, h) {
         let key = rc.top * 4096 + rc.left + 1_000_000;
+        if keynav::action()==Some(a){
+            fill(dc,RECT{top:rc.bottom+sc(2),bottom:rc.bottom+sc(5),left:rc.left+sc(4),right:rc.right-sc(4)},pal().accent,sc(2));
+        }
         match a {
             Act::Power(p) => {
                 glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
@@ -893,8 +907,13 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     // Optional mod store banner
     if store_on() {
         let (sr, sa) = (r(20, 66, w - 20, 118), Act::Store);
-        let tint = mix(card, pal().accent, 0.16);
-        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+        let amount = row_hover::level(sa, hot(sa));
+        if keynav::get()==keynav::Focus::Store{
+            fill(dc,RECT{top:sr.bottom+sc(1),bottom:sr.bottom+sc(4),left:sr.left+sc(10),right:sr.right-sc(10)},pal().accent,sc(2));
+        }
+        if amount > 0.001 {
+            fill(dc, sr, mix(pal().bg, mix(card, pal().accent, 0.12), amount), sc(12));
+        }
         fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
@@ -909,7 +928,7 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();
     let sy = SCROLL_Y.get();
-    let layout = start_layout(w);
+    let layout = start_layout(w); row_hover::cache(&layout,SCROLL_Y.get());
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
     let hov = subtle_hover();
@@ -969,14 +988,14 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     }),
                     _ => 0.0,
                 };
-                let sel = *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let sel = keynav::selected() && *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if pulse > 0.0 || sel {
                     BUSY.set(BUSY.get() || pulse > 0.0);
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
-                glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                let fade=if drag_on{0.0}else{row_hover::level(Act::PinItem(*idx),is_hot)}; if fade>0.005 {fill(dc,box_rc,mix(base,mix(hov,pal().accent,if sel{0.27}else{0.18}),fade),sc(8));}
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
@@ -990,14 +1009,14 @@ pub(super) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32, f_txt: HFONT
                     let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
                     if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                 });
-                let sel = (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let sel = keynav::selected() && (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if pulse > 0.0 || sel {
                     BUSY.set(BUSY.get() || pulse > 0.0);
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::App(*idx));
-                glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                let fade=if drag_on{0.0}else{row_hover::level(Act::App(*idx),is_hot)}; if fade>0.005 {fill(dc,box_rc,mix(base,mix(hov,pal().accent,if sel{0.27}else{0.18}),fade),sc(8));}
                 if sel && !*tile {
                     fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                 }

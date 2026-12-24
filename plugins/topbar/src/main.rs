@@ -29,6 +29,7 @@ mod hist;
 mod fly;
 mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
+mod frame_clock;
 mod file_manager;
 mod mac; // the macOS style's dock
 mod liquid; // its Liquid Glass, drawn by rust-glass
@@ -177,6 +178,17 @@ mod floating_bar_tests {
 const GOOD: u32 = winrust_common::style::GOOD;
 const BAD: u32 = winrust_common::style::BAD;
 const WARN: u32 = winrust_common::style::WARN;
+fn update_restart() -> bool {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::OpenMutexW};
+    let name = wide(&format!(r"Local\WinRust.Topbar.Update.{}", std::process::id()));
+    unsafe {
+        let marker = OpenMutexW(0x0010_0000, 0, name.as_ptr()); // SYNCHRONIZE
+        if marker.is_null() { return false; }
+        CloseHandle(marker);
+        true
+    }
+}
+
 const CALLBACK: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -563,7 +575,7 @@ thread_local! {
 
 // ---------- input ----------
 
-thread_local! { static DRAG_HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) }; }
+
 
 /// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
 /// Win+X: (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`.
@@ -753,7 +765,11 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
                 (Some(&w), true) => {
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
                     let fg = GetForegroundWindow();
-                    if wins.contains(&fg) && IsIconic(fg) == 0 {
+                    if !GetPropW(w,wide("WinRust.Settings.Pulse.v1").as_ptr()).is_null() {
+                        // Only the settings panel opts in. Keep its current page on a task button click.
+                        if fg!=w || IsIconic(w)!=0 {bring(w);}
+                        PostMessageW(w,WM_APP+0x513,0,0);
+                    } else if wins.contains(&fg) && IsIconic(fg) == 0 {
                         note_minimize(fg);
                         ShowWindowAsync(fg, SW_MINIMIZE); // never wait for the app: a busy one held the bar
                     } else {
@@ -1345,7 +1361,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             second::release();
             release_host(hwnd);
             argus::release(hwnd); // the readings strip goes back under its taskbar before the bar's children go down
-            show_taskbar(OLD_STATE.get());
+            // The updater holds this process-specific marker only during a
+            // supervised restart. Ordinary exits still restore the native shell.
+            if !update_restart() {
+                show_taskbar(OLD_STATE.get());
+            }
             forget_taskbar_state();
             rec::finish(); // a recording's file does not play until it is closed
             announce(); // icons go back to explorer's tray

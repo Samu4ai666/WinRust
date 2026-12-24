@@ -93,6 +93,7 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
         EndPaint(hw, &ps);
         return;
     }
+    row_hover::clear();
     BUSY.set(false);
     // Keep the many antialiased GDI+ writes in a CPU-accessible DIB.
     let needs_dib = matches!(k, Kind::Start | Kind::Menu) || style().glass();
@@ -133,12 +134,18 @@ pub(super) unsafe fn paint(hw: HWND, k: Kind) {
     match k {
         Kind::Quick if crate::mac() => mac_quick(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs, f_semi]),
         Kind::Quick => paint_quick(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_gs, f_tiny),
-        Kind::Cal => paint_cal(dc, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs, f_label),
+        Kind::Cal => {
+            let draw=|d|paint_cal(d,w,f_txt,f_small,f_glyph,f_title,f_semi,f_gs,f_label);
+            if style().glass() || !row_hover::prepare(dc,cr.right,cr.bottom,draw){draw(dc);}
+        },
         Kind::Wifi => paint_wifi(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Bt => paint_bt(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Menu => paint_menu(dc, k, w, f_txt, f_small, f_glyph, f_title, f_semi, f_gs),
         Kind::Start if crate::mac() => mac_start(dc, w, h, &hot, [f_txt, f_small, f_glyph, f_gs, f_semi]),
-        Kind::Start => paint_start(dc, k, w, h, f_txt, f_small, f_glyph, f_semi, f_title, f_label),
+        Kind::Start => {
+            let draw=|d|paint_start(d,k,w,h,f_txt,f_small,f_glyph,f_semi,f_title,f_label);
+            if style().glass() || !row_hover::prepare(dc,cr.right,cr.bottom,draw){draw(dc);}
+        },
     }
 
     drop(_pc);
