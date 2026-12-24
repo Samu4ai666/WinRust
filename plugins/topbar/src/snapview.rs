@@ -198,7 +198,7 @@ pub(crate) unsafe fn start(w: HWND) {
     hide(p);
     DRAG.set(Some((w as isize, GetTickCount64())));
     DWELL.set(Dwell::default());
-    SetTimer(p, TIMER, TICK_MS, None);
+    if !crate::frame_clock::start(p) { SetTimer(p, TIMER, TICK_MS, None); }
 }
 
 /// The drag ended (or must be given up): the preview goes away and the watch stops.
@@ -207,7 +207,7 @@ pub(crate) unsafe fn stop() {
     DWELL.set(Dwell::default());
     let p = PREVIEW.get();
     if !p.is_null() {
-        KillTimer(p, TIMER);
+        crate::frame_clock::stop(p); KillTimer(p, TIMER);
         hide(p);
     }
 }
@@ -235,13 +235,13 @@ unsafe fn on_tick() {
     if !alive(now.saturating_sub(t0), exists, exists && moving(w), exists && IsHungAppWindow(w) != 0) {
         return stop();
     }
-    let target = if IsWindowVisible(w) != 0 { edge_target(w) } else { None };
+    middle_tick(); let target = if IsWindowVisible(w) != 0 { edge_target(w) } else { None };
     let mut d = DWELL.get();
     let r = tick(&mut d, target, now);
     DWELL.set(d);
     match r {
         Some(r) => show_at(w, r),
-        None => hide(PREVIEW.get()),
+        None if SHOWN.get().is_some() => hide(PREVIEW.get()), None=>{},
     }
 }
 
@@ -303,6 +303,8 @@ unsafe fn paint(h: HWND) {
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
+        crate::frame_clock::MSG => { if crate::frame_clock::accept(h, wp) { on_tick(); } 0 }
+        WM_NCDESTROY => { crate::frame_clock::stop(h); DefWindowProcW(h, m, wp, lp) }
         WM_TIMER if wp == TIMER => {
             on_tick();
             0
