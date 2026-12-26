@@ -31,11 +31,40 @@ pub(super) fn shown_cards() -> Rc<Vec<CardInfo>> {
     c
 }
 
-/// No card asks for attention (old entries of the history aside); None until Defender has answered.
+// A missing provider (e.g. on Windows Server) is not evidence of protection.
+// A complete set of independent readings can still confirm a healthy state.
+fn protection(provider: Option<i32>, checks: &[Option<bool>]) -> Badge {
+    if provider.is_some_and(|v| v != 0) || checks.contains(&Some(false)) {
+        Badge::Warn
+    } else if provider == Some(0) || (!checks.is_empty() && checks.iter().all(|v| *v == Some(true))) {
+        Badge::Ok
+    } else {
+        Badge::None
+    }
+}
+
+/// Ignore shortcuts to other apps and historical entries. An actual warning
+/// takes priority over an unreadable card, but missing data never earns a tick.
+fn overall(list: &[CardInfo]) -> Option<bool> {
+    let mut known = false;
+    let mut unknown = false;
+    for c in list {
+        if let CardTarget::View(SecView::History) | CardTarget::Uri(_) = c.target {
+            continue;
+        }
+        match c.badge {
+            Badge::Warn => return Some(false),
+            Badge::None => unknown = true,
+            Badge::Ok => known = true,
+        }
+    }
+    (known && !unknown).then_some(true)
+}
+
 pub(crate) fn all_good() -> Option<bool> {
-    let list = cards();
-    def_snapshot()?;
-    Some(!list.iter().any(|c| c.badge == Badge::Warn && c.target != CardTarget::View(SecView::History)))
+    // A pending Defender read already leaves the app-control card unknown.
+    // It must not hide an independent warning from another card.
+    overall(&cards())
 }
 
 pub(super) fn cards() -> Vec<CardInfo> {
@@ -46,27 +75,35 @@ pub(super) fn cards() -> Vec<CardInfo> {
         read_threats();
     }
     let def = def_snapshot().unwrap_or_default();
-    let av_ok = health_code(4).is_none_or(|c| c == 0) && def.realtime.unwrap_or(true);
+    let av = protection(health_code(4), &[def.realtime]);
     let fw_all = [fw_domain(), fw_private(), fw_public()];
-    let fw_ok = health_code(1).is_none_or(|c| c == 0) && fw_all.iter().all(|x| *x != Some(false));
-    let ss_on = smartscreen_on() != Some(false);
+    let fw = protection(health_code(1), &fw_all);
+    let ss_on = smartscreen_on();
     let pua_enabled = pua_on();
-    let edge_on = edge_smartscreen_on() != Some(false);
-    let app_ok = ss_on && edge_on && pua_enabled != Some(false);
-    let app_sub = if !ss_on {
+    let edge_on = edge_smartscreen_on();
+    let app = protection(None, &[ss_on, edge_on, pua_enabled]);
+    let app_sub = if ss_on == Some(false) {
         t!("SmartScreen для приложений выключен.", "SmartScreen for apps is off.", ja: "アプリの SmartScreen がオフです。", pt: "O SmartScreen para aplicativos está desativado.", zh: "应用 SmartScreen 已关闭。", es: "SmartScreen para aplicaciones está desactivado.", de: "SmartScreen für Apps ist aus.", fr: "SmartScreen pour les applications est désactivé.", tr: "Uygulamalar için SmartScreen kapalı.", tw: "應用程式的 SmartScreen 已關閉。", ko: "앱 SmartScreen이 꺼져 있습니다.", uk: "SmartScreen для програм вимкнено.")
-    } else if !edge_on {
+    } else if edge_on == Some(false) {
         t!("SmartScreen для Microsoft Edge выключен.", "SmartScreen for Microsoft Edge is off.", ja: "Microsoft Edge の SmartScreen がオフです。", pt: "O SmartScreen para Microsoft Edge está desativado.", zh: "Microsoft Edge 的 SmartScreen 已关闭。", es: "SmartScreen para Microsoft Edge está desactivado.", de: "SmartScreen für Microsoft Edge ist aus.", fr: "SmartScreen pour Microsoft Edge est désactivé.", tr: "Microsoft Edge için SmartScreen kapalı.", tw: "Microsoft Edge 的 SmartScreen 已關閉。", ko: "Microsoft Edge SmartScreen이 꺼져 있습니다.", uk: "SmartScreen для Microsoft Edge вимкнено.")
     } else if pua_enabled == Some(false) {
         t!("Блокировка нежелательных приложений выключена.", "Potentially unwanted app blocking is off.", ja: "PUA ブロックがオフです。", pt: "Bloqueio de apps indesejados desativado.", zh: "潜在不需要的应用阻止已关闭。", es: "Bloqueo de apps no deseadas desactivado.", de: "PUA-Blockierung ist aus.", fr: "Blocage des apps indésirables désactivé.", tr: "PUA engelleme kapalı.", tw: "PUA 封鎖已關閉。", ko: "PUA 차단이 꺼져 있습니다.", uk: "Блокування потенційно небажаних програм вимкнено.")
+    } else if app == Badge::None {
+        unknown()
     } else {
         t!("Действия не требуются.", "No action needed.", ja: "対応は不要です。", pt: "Nenhuma ação necessária.", zh: "无需操作。", es: "No se requiere ninguna acción.", de: "Keine Aktion erforderlich.", fr: "Aucune action requise.", tr: "İşlem gerekmiyor.", tw: "不需要執行任何動作。", ko: "필요한 작업이 없습니다.", uk: "Дії не потрібні.")
     };
-    let hvci_restart = hvci_needs_restart(hvci_on(), hvci_running());
-    let sec_boot = sys::dword(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled") == Some(1);
-    let dev_badge = if hvci_restart || hvci_on() == Some(false) { Badge::Warn } else if sec_boot { Badge::Ok } else { Badge::None };
+    let hvci = hvci_on();
+    let hvci_restart = hvci_needs_restart(hvci, hvci_running());
+    let sec_boot = sys::dword(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled").map(|v| v == 1);
+    let dev_badge = if hvci_restart { Badge::Warn } else { protection(None, &[sec_boot, hvci]) };
+    let action = t!("Защита требует внимания.", "Action needed.", ja: "対応が必要です。", pt: "Ação necessária.", zh: "需要操作。", es: "Se requiere una acción.", de: "Aktion erforderlich.", fr: "Action requise.", tr: "İşlem gerekiyor.", tw: "需要執行動作。", ko: "조치가 필요합니다.", uk: "Захист потребує уваги.");
     let dev_sub = if hvci_restart {
         t!("Требуется перезагрузка для целостности памяти.", "Restart required for Memory integrity.", ja: "メモリ整合性の変更には再起動が必要です。", pt: "Reinicialização necessária para Integridade da memória.", zh: "内存完整性更改需要重启。", es: "Se requiere reiniciar para Integridad de memoria.", de: "Neustart für Speicherintegrität erforderlich.", fr: "Redémarrage requis pour l’intégrité de la mémoire.", tr: "Bellek bütünlüğü için yeniden başlatma gerekiyor.", tw: "記憶體完整性需要重新啟動。", ko: "메모리 무결성을 위해 다시 시작이 필요합니다.", uk: "Для цілісності пам'яті потрібне перезавантаження.")
+    } else if dev_badge == Badge::None {
+        unknown()
+    } else if dev_badge == Badge::Warn {
+        action
     } else {
         t!("Состояние и параметры аппаратной защиты.", "View status and hardware security.", ja: "ハードウェア セキュリティの状態を表示・管理します。", pt: "Ver status e segurança de hardware.", zh: "查看和管理硬件安全功能。", es: "Ver estado y seguridad de hardware.", de: "Hardware-Sicherheitsfunktionen verwalten.", fr: "Afficher et gérer la sécurité matérielle.", tr: "Donanım güvenliği özelliklerini yönetin.", tw: "檢視與管理硬體安全性功能。", ko: "하드웨어 보안 상태를 확인하고 관리합니다.", uk: "Стан і параметри апаратного захисту.")
     };
@@ -80,8 +117,8 @@ pub(super) fn cards() -> Vec<CardInfo> {
     vec![
         CardInfo {
             title: t!("Защита от вирусов и угроз", "Virus & threat protection", ja: "ウイルスと脅威の防止", pt: "Proteção contra vírus e ameaças", zh: "病毒和威胁防护", es: "Protección contra virus y amenazas", de: "Viren- & Bedrohungsschutz", fr: "Protection contre les virus et menaces", tr: "Virüs ve tehdit koruması", tw: "病毒與威脅防護", ko: "바이러스 및 위협 방지", uk: "Захист від вірусів і загроз").into(),
-            sub: if av_ok { ok_sub } else { t!("Защита требует внимания.", "Action needed.", ja: "対応が必要です。", pt: "Ação necessária.", zh: "需要操作。", es: "Se requiere una acción.", de: "Aktion erforderlich.", fr: "Action requise.", tr: "İşlem gerekiyor.", tw: "需要執行動作。", ko: "조치가 필요합니다.", uk: "Захист потребує уваги.") }.into(),
-            badge: if av_ok { Badge::Ok } else { Badge::Warn },
+            sub: if av == Badge::None { unknown() } else if av == Badge::Ok { ok_sub } else { action }.into(),
+            badge: av,
             target: CardTarget::View(SecView::Threats),
         },
         CardInfo {
@@ -92,14 +129,14 @@ pub(super) fn cards() -> Vec<CardInfo> {
         },
         CardInfo {
             title: t!("Брандмауэр и защита сети", "Firewall & network protection", ja: "ファイアウォールとネットワーク保護", pt: "Firewall e proteção de rede", zh: "防火墙和网络保护", es: "Firewall y protección de red", de: "Firewall & Netzwerkschutz", fr: "Pare-feu et protection réseau", tr: "Güvenlik duvarı ve ağ koruması", tw: "防火牆與網路防護", ko: "방화벽 및 네트워크 보호", uk: "Брандмауер і захист мережі").into(),
-            sub: if fw_ok { ok_sub } else { t!("Один или несколько профилей выключены.", "One or more profiles are off.", ja: "1 つ以上のプロファイルがオフです。", pt: "Um ou mais perfis estão desativados.", zh: "一个或多个配置文件已关闭。", es: "Uno o más perfiles están desactivados.", de: "Ein oder mehrere Profile sind aus.", fr: "Un ou plusieurs profils sont désactivés.", tr: "Bir veya daha fazla profil kapalı.", tw: "有一或多個設定檔已關閉。", ko: "하나 이상의 프로필이 꺼져 있습니다.", uk: "Один або кілька профілів вимкнено.") }.into(),
-            badge: if fw_ok { Badge::Ok } else { Badge::Warn },
+            sub: if fw == Badge::None { unknown() } else if fw == Badge::Ok { ok_sub } else if !fw_all.contains(&Some(false)) { action } else { t!("Один или несколько профилей выключены.", "One or more profiles are off.", ja: "1 つ以上のプロファイルがオフです。", pt: "Um ou mais perfis estão desativados.", zh: "一个或多个配置文件已关闭。", es: "Uno o más perfiles están desactivados.", de: "Ein oder mehrere Profile sind aus.", fr: "Un ou plusieurs profils sont désactivés.", tr: "Bir veya daha fazla profil kapalı.", tw: "有一或多個設定檔已關閉。", ko: "하나 이상의 프로필이 꺼져 있습니다.", uk: "Один або кілька профілів вимкнено.") }.into(),
+            badge: fw,
             target: CardTarget::View(SecView::Firewall),
         },
         CardInfo {
             title: t!("Управление приложениями и браузером", "App & browser control", ja: "アプリとブラウザー コントロール", pt: "Controle de aplicativos e navegador", zh: "应用和浏览器控制", es: "Control de aplicaciones y navegador", de: "App- & Browsersteuerung", fr: "Contrôle des applications et du navigateur", tr: "Uygulama ve tarayıcı denetimi", tw: "應用程式與瀏覽器控制", ko: "앱 및 브라우저 컨트롤", uk: "Керування програмами та браузером").into(),
             sub: app_sub.into(),
-            badge: if app_ok { Badge::Ok } else { Badge::Warn },
+            badge: app,
             target: CardTarget::View(SecView::AppBrowser),
         },
         CardInfo {
@@ -188,5 +225,51 @@ pub(crate) fn click_card(hwnd: HWND, idx: usize) -> bool {
             open_uri(hwnd, uri);
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protection_needs_evidence() {
+        assert_eq!(protection(None, &[None]), Badge::None);
+        assert_eq!(protection(None, &[Some(true), None]), Badge::None);
+        assert_eq!(protection(None, &[Some(true); 3]), Badge::Ok);
+        assert_eq!(protection(Some(0), &[None]), Badge::Ok);
+        assert_eq!(protection(Some(0), &[Some(false)]), Badge::Warn);
+        assert_eq!(protection(Some(2), &[Some(true)]), Badge::Warn);
+    }
+
+    #[test]
+    fn pending_defender_does_not_hide_a_firewall_warning() {
+        let card = |view, badge| CardInfo {
+            title: String::new(), sub: String::new(), target: CardTarget::View(view), badge,
+        };
+        let mut list = [
+            card(SecView::AppBrowser, protection(None, &[Some(true), Some(true), None])),
+            card(SecView::Firewall, Badge::Ok),
+            card(SecView::Device, protection(None, &[Some(true), None])),
+        ];
+        assert_eq!(overall(&list), None);
+        list[1].badge = Badge::Warn;
+        assert_eq!(overall(&list), Some(false));
+    }
+
+    #[test]
+    fn an_unknown_card_cannot_mask_an_alert_or_confirm_protection() {
+        let card = |target, badge| CardInfo { title: String::new(), sub: String::new(), badge, target };
+        let mut list = vec![
+            card(CardTarget::Uri("account"), Badge::None),
+            card(CardTarget::View(SecView::History), Badge::Warn),
+        ];
+        assert_eq!(overall(&list), None);
+        list.push(card(CardTarget::View(SecView::Threats), Badge::Ok));
+        assert_eq!(overall(&list), Some(true));
+        list.push(card(CardTarget::View(SecView::Firewall), Badge::None));
+        assert_eq!(overall(&list), None);
+        list.push(card(CardTarget::View(SecView::AppBrowser), Badge::Warn));
+        assert_eq!(overall(&list), Some(false));
     }
 }

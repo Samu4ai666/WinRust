@@ -177,7 +177,7 @@ pub(crate) unsafe fn speaker_menu(cx: i32) {
     let entries = speaker_items();
     let rows = entries.iter().map(|&(_, label)| MItem::new(label)).collect();
     menu(cx, None, rows, move |i| match entries[i].0 {
-        SpeakerAction::Mixer => open_mixer(),
+        SpeakerAction::Mixer => { toggle(Kind::Quick); crate::fly::mixer::open_page(); },
         SpeakerAction::Output => output_menu(false),
         SpeakerAction::Settings => open(&wide("ms-settings:sound")),
     });

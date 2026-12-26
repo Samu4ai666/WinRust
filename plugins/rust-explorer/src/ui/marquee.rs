@@ -176,8 +176,7 @@ pub unsafe fn start_margin_drag(list: HWND, pt: POINT) {
         SendMessageW(list, LVM_SETITEMSTATE, usize::MAX, &it as *const _ as isize);
         if custom_rows(list) { for u in old { redraw_row(list, u as isize); } }
     }
-    let hot = ROWHOT.replace(-1);
-    if hot >= 0 && custom_rows(list) { redraw_row(list, hot); }
+    trail::reset(list, true);
     MARQUEE.with_borrow_mut(|m| *m = Some(Marquee { hwnd: list, start: pt, cur: pt, base: selected, applied }));
 }
 

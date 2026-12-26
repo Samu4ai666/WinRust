@@ -6,14 +6,12 @@ use super::*;
 
 pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
         let (x, y) = ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
-        let mut rc: RECT = std::mem::zeroed();
-        GetClientRect(hwnd, &mut rc);
-        if let Some((dial, v)) = APP.with_borrow(|a| a.drag.as_ref().map(|d| (d.dial, slider_value(x, d.l, d.r)))) {
-            dial.set(v);
-            stale();
-            InvalidateRect(hwnd, null(), 0);
+        if let Some(moved) = Drag::move_to(x) {
+            if moved { InvalidateRect(hwnd, null(), 0); }
             return 0;
         }
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
         if APP.with_borrow_mut(|a| {
             chrome::drag_thumb(a, rc.right, rc.bottom, y);
             a.thumb.is_some()
@@ -49,7 +47,7 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
             }
             return 0; // rows under an open list do not light up
         }
-        let (changed, on_back) = APP.with_borrow_mut(|a| {
+        let (changed, nav_changed, on_back) = APP.with_borrow_mut(|a| {
             let p = |v: i32| v * a.dpi / 96;
             let nav = if x < p(SIDE) { sidebar::at(a, x, y, rc.bottom) } else { None };
             let now = if x < p(SIDE) || (chrome::on_track(a, rc.right, x, y) && view_max(a, rc.right, rc.bottom) > 0) {
@@ -62,12 +60,14 @@ pub(super) unsafe fn on_mousemove(hwnd: HWND, lp: LPARAM) -> LRESULT {
                 a.pages.get(a.page).and_then(|pg| row_at_scrolled(a, rc.right, x, y).filter(|&i| !matches!(pg.rows[i], Row::Info(..) | Row::Progress(..) | Row::Header(_) | Row::Arrange(_) | Row::Styles(_) | Row::Swatches(_) | Row::Preview(_))))
             };
             let changed = std::mem::replace(&mut a.hover, now) != now;
-            let changed = std::mem::replace(&mut a.nav_hover, nav) != nav || changed;
-            (changed, show_back(a) && PtInRect(&back_rect(rc.right, a.dpi), POINT { x, y }) != 0)
+            let nav_changed = std::mem::replace(&mut a.nav_hover, nav) != nav;
+            (changed, nav_changed, show_back(a) && PtInRect(&back_rect(rc.right, a.dpi), POINT { x, y }) != 0)
         });
         let back = fx::FX.with_borrow_mut(|f| std::mem::replace(&mut f.back_hover, on_back) != on_back);
         if changed || back {
             InvalidateRect(hwnd, null(), 0);
+        } else if nav_changed {
+            draw::invalidate_sidebar(hwnd, rc);
         }
         0
 }
@@ -121,8 +121,13 @@ pub(super) unsafe fn on_lbuttondown(hwnd: HWND, lp: LPARAM) -> LRESULT {
             Some(Act::Part(i, part, r)) => overview::press(hwnd, i, part, r, x),
             Some(Act::Nav(n)) => match n {
                 sidebar::Nav::Logo => {
+                    mini::forget_back();
                     security::close_view();
                     go_home(hwnd);
+                }
+                sidebar::Nav::Mini => {
+                    unsafe { crate::mini::enter(hwnd); }
+                    return 0;
                 }
                 sidebar::Nav::Search => sidebar::focus_search(hwnd),
                 sidebar::Nav::Item(i) => sidebar::open(hwnd, i),

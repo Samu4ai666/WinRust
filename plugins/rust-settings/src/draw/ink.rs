@@ -30,7 +30,7 @@ enum Face {
 }
 
 impl Ink {
-    pub(super) fn new(clip: RECT, alpha: f32) -> Ink {
+    pub(crate) fn new(clip: RECT, alpha: f32) -> Ink {
         Ink { items: Vec::new(), clip, alpha }
     }
     fn add(&mut self, face: Face, px: f32, s: &str, r: RECT, color: u32, flags: u32) {
@@ -50,15 +50,16 @@ impl Ink {
         self.add(Face::Icon, px, s, r, color, flags);
     }
     /// Draws what was collected.
-    pub(super) unsafe fn flush(&mut self, dc: HDC, bounds: RECT, a: &App) {
+    pub(crate) unsafe fn flush(&mut self, dc: HDC, bounds: RECT, a: &App) {
         use winrust_common::{dwrite, style};
         let px = |v: f32| (v * a.dpi as f32 / 96.0).round() as i32;
         let words = std::mem::take(&mut self.items);
         let how = |w: &Word| w.flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
+        let ui = style::ui_face();
         let runs: Vec<dwrite::Run> = words.iter().map(|w| {
             let (face, weight) = match w.face {
-                Face::Body => (style::ui_face(), 400),
-                Face::Bold => (style::ui_face(), 600),
+                Face::Body => (ui, 400),
+                Face::Bold => (ui, 600),
                 Face::Icon => (style::icon_face(), 400),
             };
             dwrite::Run { text: &w.s, face, weight, px: px(w.px), flags: how(w), rect: w.r, clip: w.clip, color: w.color, alpha: w.alpha }

@@ -11,7 +11,15 @@ pub(super) fn mix(a: u32, b: u32, t: f32) -> u32 {
 
 pub(super) fn theme() -> Theme {
     use winrust_common::style as st;
-    let (p, s) = (st::pal(), st::style());
+    let s = st::style();
+    if let Some(at) = st::atmos::current() {
+        let p = at.pal;
+        return Theme {
+            bg: p.bg, card: at.surface, sep: p.line, hover: p.hover, accent: p.accent,
+            fg: p.text, dim: p.dim, off: mix(p.bg, p.text, 0.24), square: s.square(), glass: false, light: false,
+        };
+    }
+    let p = st::pal();
     let (glass, light, white) = (glass::aurora_style(), s.light(), rgb(255, 255, 255));
     if !glass {
         let up = |t: f32| mix(p.bg, p.text, t);
@@ -69,9 +77,9 @@ pub(super) fn col(cw: i32, dpi: i32) -> (i32, i32) {
     (l, l + w)
 }
 
-/// Only a page inside a page (a view of Security) needs a way back: the sidebar leads everywhere else.
+/// Return to compact navigation or to the parent Security view.
 pub(super) fn show_back(a: &App) -> bool {
-    !a.home && a.page == SECURITY_PAGE && !security::is_home()
+    !a.home && (mini::back() || (a.page == SECURITY_PAGE && !security::is_home()))
 }
 
 pub(super) fn back_rect(cw: i32, dpi: i32) -> RECT {
@@ -118,12 +126,22 @@ pub(super) fn max_scroll(rows: usize, ch: i32) -> i32 {
 }
 
 /// Dark or light borders, the border's colour and round corners (Windows 11; older Windows ignores the calls).
+pub(super) fn frame_color(t:&Theme) -> u32 {
+    if winrust_common::style::atmos::current().is_some() { return t.sep; }
+    mix(t.bg,t.fg,if t.light {0.2} else {0.32})
+}
+
 pub(super) unsafe fn frame(hwnd: HWND) {
+    use windows_sys::Win32::Graphics::Dwm::*;
     let t = theme();
-    let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
-    set(20, !t.light as u32);
-    set(34, mix(t.bg, t.fg, if t.light { 0.2 } else { 0.32 }));
-    set(33, if t.square { 1 } else { 2 });
+    let compact = mini::active();
+    let set = |attr: i32, v: u32| unsafe { DwmSetWindowAttribute(hwnd,attr as u32,&v as *const u32 as _,4) };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE,!t.light as u32);
+    // DWM draws its own smaller corners outside our shaped popup. Only the
+    // normal window should have a non-client border and compositor rounding.
+    set(DWMWA_BORDER_COLOR,if compact { DWMWA_COLOR_NONE } else { frame_color(&t) });
+    let corner = if compact || t.square { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+    set(DWMWA_WINDOW_CORNER_PREFERENCE,corner as u32);
 }
 
 /// (Re)creates the fonts when the style's face (Segoe UI Variable / Consolas) differs from the one in use.
@@ -132,7 +150,7 @@ pub(super) fn refresh_fonts() {
     thread_local! {
         static LAST_FACE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     }
-    let mono = winrust_common::style::style().mono();
+    let mono = winrust_common::style::style().mono() || winrust_common::style::atmos::current().is_some();
     let face = winrust_common::style::ui_face();
     APP.with_borrow_mut(|a| {
         let same_face = LAST_FACE.with_borrow(|f| f.as_str() == face);
@@ -173,8 +191,8 @@ mod values;
 #[cfg(test)]
 pub(super) use cache::scaled_wallpaper;
 pub(super) use ink::Ink;
-pub(super) use paint::paint;
-pub(super) use values::stale;
+pub(super) use paint::{invalidate_sidebar,paint,prepare_large};
+pub(super) use values::{cached_level, stale};
 
 #[cfg(test)]
 mod tests {

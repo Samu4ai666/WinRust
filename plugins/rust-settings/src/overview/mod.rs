@@ -68,6 +68,14 @@ pub(super) fn at(a: &App, cw: i32, x: i32, y: i32) -> Option<(usize, Part, RECT)
     geometry(cw, a.dpi).parts.iter().enumerate().map(|(i, (pt, r))| (i, *pt, place(r, cw, a.dpi, scroll))).find(|(_, _, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
 
+pub(crate) fn slider_level(dial: Dial) -> Option<Option<f32>> {
+    match dial {
+        Dial::Bright => Some(bright::level()),
+        Dial::Sound(audio::Src::Out) => Some(SNAP.with_borrow(|s| s.volume)),
+        _ => None,
+    }
+}
+
 /// A click on a part.
 pub(super) unsafe fn press(hwnd: HWND, i: usize, part: Part, r: RECT, x: i32) {
     unsafe {

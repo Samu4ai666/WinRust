@@ -64,7 +64,13 @@ fn aurora(w: usize, h: usize, base: u32, strength: f32) -> Vec<u32> {
     out
 }
 
-type Key = (i32, i32, i32, u32, u32, Style);
+/// Shared by the large view and the compact menu. The caller owns a fresh w × h 32-bit DIB.
+pub(crate) unsafe fn paint_aurora(bits:*mut u32, w:i32, h:i32, t:&Theme) {
+    let px = aurora(w as usize,h as usize,t.bg,if t.light { 0.45 } else { 1.0 });
+    unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(),bits,px.len()); }
+}
+
+type Key = (i32, i32, i32, u32, u32, Style, Option<(u32, u16)>);
 
 struct Back {
     dc: HDC,
@@ -88,7 +94,8 @@ thread_local! { static BACK: RefCell<Option<Back>> = const { RefCell::new(None) 
 /// Copies the picture behind everything (background, sidebar, header line) to `mem`, drawing it first when the window's
 /// size or the style changed.
 pub(crate) unsafe fn backdrop(mem: HDC, cw: i32, ch: i32, t: &Theme, dpi: i32) {
-    let key = (cw, ch, dpi, t.bg, t.fg, style::style());
+    let matte = style::atmos::current().map(|at| (at.surface, style::atmos::config().grain));
+    let key = (cw, ch, dpi, t.bg, t.fg, style::style(), matte);
     BACK.with_borrow_mut(|b| unsafe {
         if b.as_ref().is_none_or(|b| b.key != key) {
             *b = None;
@@ -112,9 +119,12 @@ unsafe fn draw_back(like: HDC, key: Key, t: &Theme) -> Option<Back> {
         let dc = CreateCompatibleDC(like);
         let back = Back { dc, bmp, old: SelectObject(dc, bmp as _), key };
         let all = RECT { left: 0, top: 0, right: cw, bottom: ch };
-        if t.glass {
-            let px = aurora(cw as usize, ch as usize, t.bg, if t.light { 0.45 } else { 1.0 });
-            std::ptr::copy_nonoverlapping(px.as_ptr(), bits, px.len());
+        let side = p(SIDE);
+        if let Some((surface, _)) = key.6 {
+            style::atmos::fill(dc, 0, 0, side.min(cw), ch, t.bg);
+            if cw > side { style::atmos::fill(dc, side, 0, cw - side, ch, surface); }
+        } else if t.glass {
+            paint_aurora(bits,cw,ch,t);
         } else {
             shape(dc, all, t.bg, 0);
             let saved = SaveDC(dc);
@@ -122,10 +132,11 @@ unsafe fn draw_back(like: HDC, key: Key, t: &Theme) -> Option<Back> {
             style::backdrop(dc, RECT { left: p(SIDE), ..all }, dpi as f32 / 96.0); // the names in the sidebar stay on a plain colour
             RestoreDC(dc, saved);
         }
-        let side = p(SIDE);
         with_canvas(dc, |g| {
             let line = if t.light { 0.10 } else { 0.13 };
-            fill_rounded_on(g, RECT { right: side, ..all }, if t.light { WHITE } else { t.fg }, if t.light { 0.30 } else { 0.055 }, 0);
+            if key.6.is_none() {
+                fill_rounded_on(g, RECT { right: side, ..all }, if t.light { WHITE } else { t.fg }, if t.light { 0.30 } else { 0.055 }, 0);
+            }
             fill_rounded_on(g, RECT { left: side, right: side + 1, ..all }, t.fg, line, 0);
             fill_rounded_on(g, RECT { left: side + 1, top: p(HEAD) - 1, right: cw, bottom: p(HEAD) }, t.fg, line, 0);
         });

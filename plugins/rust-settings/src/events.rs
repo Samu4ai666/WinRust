@@ -86,6 +86,8 @@ pub(crate) unsafe fn on_gesture(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
 /// Every 4 s: what changes by itself is read again.
 pub(crate) unsafe fn on_refresh_timer(hwnd: HWND) -> LRESULT {
     unsafe {
+        // KillTimer does not discard an already queued WM_TIMER.
+        if IsIconic(hwnd) != 0 { return 0; }
         let (page, n) = APP.with_borrow_mut(|a| {
             a.ticks += 1;
             (a.page, a.ticks)
@@ -94,14 +96,12 @@ pub(crate) unsafe fn on_refresh_timer(hwnd: HWND) -> LRESULT {
             wifi::scan(); // about every 30 s; the result arrives as an event
         }
         let home = APP.with_borrow(|a| a.home);
-        if IsIconic(hwnd) == 0 {
-            if (page == BT_PAGE && !home) || n % 8 == 0 {
-                bt::refresh(ping);
-            }
-            overview::refresh();
-            if display::internal() {
-                bright::refresh(ping); // the keys and the bar change it too; a monitor on a cable is not polled
-            }
+        if (page == BT_PAGE && !home) || n % 8 == 0 {
+            bt::refresh(ping);
+        }
+        overview::refresh();
+        if display::internal() {
+            bright::refresh(ping); // the keys and the bar change it too; a monitor on a cable is not polled
         }
         // not in the middle of a scroll: reading the rows would stall a frame
         if page != APPS_PAGE && !home && !fx::FX.with_borrow(|f| f.moving()) {

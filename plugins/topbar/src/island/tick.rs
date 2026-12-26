@@ -28,7 +28,7 @@ pub(super) unsafe fn watch(t: u64) {
     // The bar reads the volume once a second and whenever it changes it itself: that copy costs nothing. Asking the
     // sound device takes 5 ms, so it is asked only in the half second after a volume key, when the answer is news.
     if ST.with_borrow(|s| t < s.burst) {
-        read_volume();
+        poll_volume();
     }
     let vol = Some(VOL.get()).filter(|v| v.0 >= 0);
     let name = OUTPUT_NAME.with_borrow(Clone::clone);

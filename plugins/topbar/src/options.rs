@@ -35,7 +35,11 @@ fn resolve_island_rest(rest: Option<u32>, slim: Option<u32>, keep_open: Option<u
 
 pub(super) fn opt_vals() -> &'static [std::sync::atomic::AtomicU32; OPTS.len()] {
     OPT_VALS.get_or_init(|| {
-        let raw = OPTS.map(|(_, f)| read_opt_file(f));
+        // These two files contain text and have their own readers.
+        let raw = OPTS.map(|(o, f)| match o {
+            Opt::StartProgram | Opt::HideTrayIcons => None,
+            _ => read_opt_file(f),
+        });
         let mut vals = raw.map(|v| v.unwrap_or(0));
         vals[Opt::IslandRest as usize] = resolve_island_rest(
             raw[Opt::IslandRest as usize],

@@ -115,7 +115,7 @@ thread_local! {
 
 // ---------- input ----------
 
-thread_local! { pub(crate) static DRAG_HOOK: Cell<HHOOK> = const { Cell::new(null_mut()) }; }
+
 
 
 #[repr(C)]

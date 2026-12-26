@@ -44,7 +44,8 @@ pub(super) unsafe fn replace_dc_bitmap(dc: HDC, old: HBITMAP, next: HBITMAP) -> 
 pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
     let h = cr.bottom;
     let p = pal();
-    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, style().light(), format!("{:?}", style()), [p.bg, p.text, p.line, p.accent], SCALE.get().to_bits()));
+    let s = style();
+    let key = key_of((cr.right, h, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), s.name(), [p.bg, p.text, p.line, p.accent], atmosphere::texture_key(), SCALE.get().to_bits()));
     let (mut dc, mut bmp, k) = BG.get();
     if k == key && !dc.is_null() {
         return dc;
@@ -57,12 +58,12 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         bmp = replace_dc_bitmap(dc, bmp, next);
         BG.set((dc, bmp, key));
     }
-    if style().glass() {
+    if s.glass() {
         // clear glass: DWM shows its blur where the bar is black, and draws the rim
         fill(dc, cr, 0, 0);
         return dc;
     }
-    if style() == i18n::style::Style::Win98 {
+    if s == i18n::style::Style::Win98 {
         // flat button face with the white highlight on the side that faces the windows
         fill(dc, cr, p.bg, 0);
         let edge = if at_top() { h - sc(2) } else { sc(1) };
@@ -74,26 +75,26 @@ pub(super) unsafe fn bg_layer(wdc: HDC, cr: RECT) -> HDC {
         return dc;
     }
     // frosted-glass look: a hairline on top, a faint light catch under it, then the panel colour fading in
-    let lit = mix(pal().bg, pal().text, 0.045);
-    if vert() {
-        fill(dc, cr, pal().bg, 0);
+    let lit = mix(p.bg, p.text, 0.045);
+    if vert() || i18n::style::atmos::current().is_some() {
+        fill(dc, cr, p.bg, 0);
     } else {
         for y in 0..h {
-            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, pal().bg, (y as f32 / sc(18) as f32).min(1.0)), 0);
+            fill(dc, RECT { left: 0, top: y, right: cr.right, bottom: y + 1 }, mix(lit, p.bg, (y as f32 / sc(18) as f32).min(1.0)), 0);
         }
     }
     winrust_common::style::backdrop(dc, cr, sc(100) as f32 / 100.0);
     if vert() {
         // the hairline faces the windows
         let x = if i18n::style::side() == i18n::style::Side::Left { cr.right - 1 } else { 0 };
-        fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, pal().line, 0);
+        fill(dc, RECT { left: x, top: 0, right: x + 1, bottom: h }, p.line, 0);
     }
     let edge = if at_top() { h - 1 } else { 0 }; // the hairline faces the windows
     if !vert() {
-        fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
+        fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, p.line, 0);
     }
-    if !at_top() && !vert() {
-        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(pal().bg, pal().text, 0.08), 0);
+    if !at_top() && !vert() && i18n::style::atmos::current().is_none() {
+        fill(dc, RECT { left: 0, top: 1, right: cr.right, bottom: 2 }, mix(p.bg, p.text, 0.08), 0);
     }
     dc
 }
@@ -269,7 +270,7 @@ pub(crate) unsafe fn present(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, bg: 
 /// The background's alpha for the chosen bar opacity. Never 0: a layered window's fully clear pixels let clicks
 /// through, and the bar's buttons must still take them at 0 %.
 pub(crate) fn bar_alpha() -> u8 {
-    ((255 * i18n::style::bar_opacity() as u32 / 100) as u8).max(1)
+    atmosphere::bar_alpha()
 }
 
 /// Vertical inset of the bar's buttons from the bar's top and bottom edges; the Windows 7 style is a little lower.

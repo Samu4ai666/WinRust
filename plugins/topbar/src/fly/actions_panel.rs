@@ -142,12 +142,14 @@ pub(super) unsafe fn run_panel_act(a: Act, rect: RECT, x: i32) {
         // before the red one is pressed
         Act::Power(p) if !crate::mac() => {
             POWER_MENU.set(false);
+            keynav::set(keynav::Focus::Cancel);
             CONFIRM.set(p as i32);
-            OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
+            row_hover::reset(); OVER.set(None); // the question's buttons now sit where the icons were: no stale hover (and name hint) of the icon
         }
         Act::PowerNo => {
+            keynav::set(keynav::Focus::Search);
             CONFIRM.set(-1);
-            OVER.set(None);
+            row_hover::reset(); OVER.set(None);
         }
         Act::Power(p) | Act::PowerGo(p) => {
             if a == Act::Power(p) && matches!(p, 2 | 3 | 5) && CONFIRM.get() != p as i32 {

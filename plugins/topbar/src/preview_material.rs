@@ -56,6 +56,17 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub(super) unsafe fn for_cards(host: HWND, dc: HDC, bounds: RECT) -> Option<Self> {
+        let glass = opt(Opt::PreviewGlass) != 0;
+        let frame = Self::new(host, dc, bounds, glass || background_alpha() < 255)?;
+        let mem=frame.dc();
+        fill(mem, bounds, pal().line, sc(18));
+        let inner = RECT { left:1, top:1, right:bounds.right-1, bottom:bounds.bottom-1 };
+        fill(mem, inner, pal().bg, sc(18));
+        crate::paint::atmosphere::paper(mem, inner, sc(18));
+        Some(frame)
+    }
+
     pub(super) unsafe fn new(host: HWND, dc: HDC, bounds: RECT, glass: bool) -> Option<Self> {
         let old = GetWindowLongPtrW(host, GWLP_USERDATA) != 0;
         let (w, h) = (bounds.right, bounds.bottom);
@@ -73,16 +84,56 @@ impl Frame {
         }
         let coverage = coverage.filter(|_| alpha);
         if let Some(mask) = &coverage {
-            fill(mask.dc, bounds, rgb(224, 224, 224), 0);
+            let a = background_alpha();
+            let rim_alpha = a.min(224);
+            fill(mask.dc, bounds, rgb(rim_alpha, rim_alpha, rim_alpha), 0);
             let rim = sc(7);
             let interior = RECT { left: rim, top: rim, right: w - rim, bottom: h - rim };
             // Keep the interior quiet, even when the window behind the preview is full of text.
-            fill(mask.dc, interior, rgb(251, 251, 251), sc(6));
+            let inside=a.min(251);
+            fill(mask.dc, interior, rgb(inside,inside,inside), sc(6));
         }
         Some(Self { color, coverage, bounds, alpha })
     }
 
     pub(super) fn dc(&self) -> HDC { self.color.dc }
+
+    /// The switcher keeps the same backing store during navigation. Restore both
+    /// colour and alpha before recompositing a previously premultiplied card.
+    pub(super) unsafe fn clear_card(&self, r:RECT) {
+        let (w,h) = (r.right-r.left, r.bottom-r.top);
+        if i18n::style::atmos::current().is_some() {
+            i18n::style::atmos::fill(self.dc(), r.left, r.top, w, h, pal().bg);
+        } else {
+            fill(self.dc(), r, pal().bg, 0);
+        }
+        if let Some(mask) = &self.coverage {
+            let a=background_alpha().min(251);
+            fill(mask.dc,r,rgb(a,a,a),0);
+        }
+    }
+
+    pub(super) unsafe fn present_card(&self,dc:HDC,r:RECT) {
+        let (x,y)=(r.left.max(0),r.top.max(0));
+        let w = r.right.min(self.bounds.right)-x;
+        let h = r.bottom.min(self.bounds.bottom)-y;
+        if w<=0 || h<=0 {return;}
+        if self.alpha {
+            GdiFlush();
+            let stride = self.bounds.right as usize*4;
+            let len=w as usize*4;
+            for row in y..y+h {
+                let offset = stride * row as usize + x as usize*4;
+                let pixels = std::slice::from_raw_parts_mut(self.color.bits.add(offset),len);
+                if let Some(mask) = &self.coverage {
+                    premultiply(pixels, std::slice::from_raw_parts(mask.bits.add(offset),len));
+                } else {
+                    for a in pixels.iter_mut().skip(3).step_by(4) { *a=255; }
+                }
+            }
+        }
+        BitBlt(dc,x,y,w,h,self.dc(),x,y,SRCCOPY);
+    }
 
     pub(super) unsafe fn opaque(&self, r: RECT, radius: i32) {
         if let Some(mask) = &self.coverage { fill(mask.dc, r, rgb(255, 255, 255), radius); }
@@ -103,6 +154,12 @@ impl Frame {
         }
         BitBlt(dc, 0, 0, w, h, self.color.dc, 0, 0, SRCCOPY);
     }
+}
+
+fn background_alpha() -> u8 {
+    use i18n::style::atmos;
+    if atmos::current().is_none() {return 255;}
+    (255 * (100 - u32::from(atmos::config().transparency)) / 100) as u8
 }
 
 fn premultiply(pixels: &mut [u8], mask: &[u8]) {

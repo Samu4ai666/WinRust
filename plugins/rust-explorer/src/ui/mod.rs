@@ -4,7 +4,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
-use windows_sys::Win32::{Graphics::Gdi::*, System::SystemInformation::GetTickCount64};
+use windows_sys::Win32::Graphics::Gdi::*;
 
 mod frame;
 mod thumb_rename;
@@ -13,6 +13,7 @@ mod groups;
 mod columns;
 mod marquee;
 mod list_proc;
+mod trail;
 mod layout;
 mod paint;
 mod status;
@@ -35,7 +36,7 @@ pub use columns::{drive_columns, fit_browser_columns, fit_columns, folder_size_f
 pub(crate) use columns::*;
 pub use marquee::{forward_margin_press, over_list_area};
 pub(crate) use marquee::*;
-pub use list_proc::{row_hot};
+pub(crate) use trail::row_hover;
 pub(crate) use list_proc::*;
 pub use layout::{clear_remote_tab_drag, new_menu_anchor, place_edit, remote_tab_drag, tab_at, view_menu_anchor};
 pub(crate) use layout::*;
@@ -183,7 +184,11 @@ pub(crate) fn list_margin() -> i32 { sc(LIST_MARGIN) }
 /// The window's DPI scale factor (1.0 at 96 DPI).
 pub(crate) fn scale() -> f32 { SCALE.get() }
 
-pub(crate) fn now() -> u64 { unsafe { GetTickCount64() } }
+// GetTickCount64 can advance only every 15.6 ms, skipping frames on fast screens.
+pub(crate) fn now() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    1 + START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
 
 pub(crate) fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
@@ -205,7 +210,8 @@ pub(crate) fn hv(key: i32, on: bool) -> f32 {
     let t = now();
     let v = HV.with_borrow_mut(|m| {
         let e = m.entry(key).or_insert((0.0, t));
-        let dt = t.saturating_sub(e.1).min(50) as f32;
+        // Idle time before a direction change is not animation time.
+        let dt = t.saturating_sub(e.1).min(if e.0 == 0. || e.0 == 1. { 10 } else { 35 }) as f32;
         e.1 = t;
         e.0 = if e.0 < target { (e.0 + dt / 120.0).min(target) } else { (e.0 - dt / 200.0).max(target) };
         e.0

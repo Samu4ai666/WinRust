@@ -242,6 +242,10 @@ mod bar_tests {
             opt.store(1, Relaxed);
             alt_tab(false);
 
+            SendMessageW(sw, WM_MOUSEMOVE, 0, first_card);
+            assert_eq!(SW_HOVER.get(), None, "a keyboard step re-arms the still-pointer guard");
+            assert_eq!(SW.with_borrow(|(_, i)| *i), 1);
+            SW_PT.set(None); // simulate intentional movement before the close click
             let close = SW_CARDS.with_borrow(|(cards, _)| thumbs::close_rect(&cards[0]));
             let at_close = ((close.top + 2) << 16 | (close.left + 2)) as isize;
             let click_close = || {
@@ -612,7 +616,8 @@ mod bar_tests {
     #[test]
     fn stale_claude_pin_resolves_to_installed_version() {
         // real system check: skipped where the Claude package is not installed (CI)
-        let old = r"c:\program files\windowsapps\claude_5.11492.5.0_x64__pzs8sxrjxfjjc\app\claude.exe";
+        // Use a nonexistent test version even when the original fixture is installed.
+        let old = r"c:\program files\windowsapps\claude_0.0.0.0_x64__pzs8sxrjxfjjc\app\claude.exe";
         let Some((fam, _)) = super::msix_family(old) else { panic!() };
         let mut n = 0u32;
         let mut len = 0u32;

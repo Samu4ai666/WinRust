@@ -36,8 +36,10 @@ pub(super) unsafe fn paint(h: HWND) {
 
     // the section list
     let secs = sections();
+    // Keep every section above the search field even at the minimum window height.
+    let nav_step = sc(NAV_H).min((ch - sc(NAV_TOP + 52)) / secs.len() as i32).max(1);
     for (i, (glyph, name, _)) in secs.iter().enumerate() {
-        let r = RECT { left: sc(10), top: sc(NAV_TOP + NAV_H * i as i32), right: sc(SIDE_W - 10), bottom: sc(NAV_TOP + NAV_H * (i as i32 + 1) - 2) };
+        let r = RECT { left: sc(10), top: sc(NAV_TOP) + nav_step * i as i32, right: sc(SIDE_W - 10), bottom: sc(NAV_TOP) + nav_step * (i as i32 + 1) - sc(2) };
         let sel = i == SEC.get();
         if sel || over(&r, hov) {
             fill(dc, r, if sel { line } else { mix(side, p.text, 0.05) }, sc(16));
@@ -98,15 +100,16 @@ pub(super) unsafe fn paint(h: HWND) {
     };
     // the reset pill hugs its icon and word, with the same air on both sides and the same gap to the title
     let reset_label = t!("Сброс", "Reset", ja: "リセット", pt: "Restaurar", zh: "重置", es: "Restablecer", de: "Zurücksetzen", fr: "Réinitialiser", tr: "Sıfırla", tw: "重設", ko: "초기화", uk: "Скидання");
-    let reset_pill = if q.is_empty() { sc(32) + text_size(dc, f_small, reset_label).0 + sc(12) } else { 0 };
-    let reset_w = if q.is_empty() { reset_pill + sc(8) } else { 0 };
+    let show_reset = section_reset_visible(SEC.get(), &q);
+    let reset_pill = if show_reset { sc(32) + text_size(dc, f_small, reset_label).0 + sc(12) } else { 0 };
+    let reset_w = if show_reset { reset_pill + sc(8) } else { 0 };
     SelectObject(dc, f_title);
     text(dc, name, RECT { left: cl, top: sc(14), right: crt - reset_w, bottom: sc(48) }, p.text, DT_LEFT);
     SelectObject(dc, f_small);
     text(dc, sub, RECT { left: cl, top: sc(46), right: crt, bottom: sc(66) }, p.dim, DT_LEFT);
     // the section's reset, at the top right corner: the first click asks (the pill turns red), the second puts
     // every setting of the section back to how a fresh install shows them. The search's list has no section.
-    if q.is_empty() {
+    if show_reset {
         let armed = RESET_ARMED.get();
         let reset_rc = RECT { left: crt - reset_pill, top: sc(15), right: crt, bottom: sc(45) };
         let pill_c = if armed { mix(card, i18n::style::BAD, 0.18) } else if over(&reset_rc, hov) { mix(card, p.text, 0.09) } else { mix(side, p.text, 0.03) };

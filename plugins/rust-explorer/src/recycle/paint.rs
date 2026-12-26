@@ -237,13 +237,13 @@ pub(super) unsafe fn draw(lp: LPARAM) -> LRESULT {
             FillRect(dc, &rc(0, r.top, cr.right, r.bottom), b);
             DeleteObject(b as _);
             let sel = put(list, LVM_GETITEMSTATE, i, LVIS_SELECTED as isize) as u32 & LVIS_SELECTED != 0;
-            let hot = crate::ui::row_hot() == i as isize;
+            let hot = crate::ui::row_hover(list, i);
             let focus = GetFocus() == list;
             let pill = rc(crate::ui::sc(6), r.top + crate::ui::sc(2), cr.right - crate::ui::sc(6), r.bottom - crate::ui::sc(2));
             let bg = match (sel, focus) {
-                (true, true) => mix(crate::ui::listbg(), pal.accent, if hot { 0.26 } else { 0.20 }),
+                (true, true) => mix(crate::ui::listbg(), pal.accent, 0.20 + hot * 0.06),
                 (true, false) => mix(crate::ui::listbg(), pal.text, 0.10),
-                _ if hot => mix(crate::ui::listbg(), pal.text, 0.055),
+                _ if hot > 0. => mix(crate::ui::listbg(), pal.text, 0.055 * hot),
                 _ => crate::ui::listbg(),
             };
             if bg != crate::ui::listbg() { crate::ui::fill(dc, pill, bg, crate::ui::sc(10)); }

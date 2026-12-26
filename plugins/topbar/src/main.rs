@@ -29,6 +29,7 @@ mod hist;
 mod fly;
 mod alt_order; // Alt+Tab order: normal windows before always-on-top overlays
 mod slider; // the sliders' arithmetic, kept pure so it can be tested without Windows
+mod frame_clock;
 mod file_manager;
 mod mac; // the macOS style's dock
 mod liquid; // its Liquid Glass, drawn by rust-glass

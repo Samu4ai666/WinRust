@@ -7,12 +7,11 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
     match k {
         Kind::Quick => {
             // 3-column grid of supported tiles; Wi-Fi, Bluetooth and the hotspot have a round "more" button in the corner (found first: act_at searches backwards)
-            let mut v = vec![];
-            for i in visible_tiles() {
-                if let Some(rc) = tile_rect(i) {
-                    v.push((rc, Act::Tile(i)));
-                }
-                v.extend(more_rect(i));
+            let visible = visible_tiles();
+            let mut v = Vec::with_capacity(2 * visible.len() + 12);
+            for (p, i) in visible.into_iter().enumerate() {
+                v.push((quick_slot_rect(p), Act::Tile(i)));
+                v.extend(more_at(i, p));
                 v.extend(vpn_quit_rect(i));
             }
             let mc = media_card(w);
@@ -34,10 +33,10 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 v.push((r(QM, y + 4, QM + 32, y + 36), Act::Mute));
                 v.push((row(y), Act::VolSlide));
                 v.push((out_row(w, y + 44), Act::Outputs));
+                v.push((r(w - QM - 80, h - QM - 36, w - QM - 44, h - QM), Act::EditTiles));
                 v.push((r(w - QM - 36, h - QM - 36, w - QM, h - QM), Act::Settings("ms-settings:")));
                 return v;
             }
-            let mut y = sl_top();
             if BRIGHT.get() >= 0 {
                 v.push((r(64, y, w - 24, y + 40), Act::BrightSlide));
                 y += 44;
@@ -46,6 +45,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
             v.push((r(64, y, w - 64, y + 40), Act::VolSlide));
             v.push((r(w - 60, y, w - 24, y + 40), Act::Mixer));
             v.push((r(24, y + 44, w - 24, y + 44 + OUTPUT_H), Act::Outputs));
+            v.push((r(w - 102, h - 50, w - 62, h - 10), Act::EditTiles));
             v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
         }
@@ -224,7 +224,7 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.extend(links().into_iter().enumerate().map(|(j, i)| (r(w - SIDE_W, top + LINK_H * j as i32, w - 12, top + LINK_H * (j as i32 + 1)), Act::Link(i as u8))));
                 }
                 v.extend(power_rects(w, h));
-                if show_start_search() { v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); } // inside the search field, at its right end
+                if crate::mac() && show_start_search() { v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); } // inside the search field, at its right end
                 if fav_on() {
                     let tw = (w - 32) / FAV_N as i32;
                     v.extend(favorites().into_iter().enumerate().map(|(j, ai)| {
@@ -269,8 +269,30 @@ pub(super) fn rects(k: Kind) -> Vec<(RECT, Act)> {
 
 pub(super) fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
     if k == Kind::Cal { return calendar_hit(x, y); }
-    rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    let hit = rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+    // A brightness row or hotplug can move controls before WM_PAINT. Never
+    // activate a different target from the one visible under the pointer.
+    if k == Kind::Quick { hit.filter(|p| matches_painted(x, y, p.1)) } else { hit }
 }
 
-// ---------- open / close ----------
+// Hover follows the controls that are visible. Clicks, drag/drop and
+// keyboard navigation continue to use fresh geometry via act_at/rects.
+thread_local! {
+    static QUICK_HITS: RefCell<Option<Vec<(RECT, Act)>>> = const { RefCell::new(None) };
+}
+pub(super) fn set_quick_hits(hits: Option<Vec<(RECT, Act)>>) { QUICK_HITS.set(hits); }
 
+fn painted_at(x: i32, y: i32) -> Option<Option<Act>> {
+    QUICK_HITS.with_borrow(|slot| {
+        slot.as_ref().map(|hits| hits.iter().rev()
+            .find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+            .map(|pair| pair.1))
+    })
+}
+pub(super) fn matches_painted(x: i32, y: i32, action: Act) -> bool {
+    painted_at(x, y).is_none_or(|hit| hit == Some(action))
+}
+pub(super) fn hover_at(k: Kind, x: i32, y: i32) -> Option<Act> {
+    if k == Kind::Quick && let Some(hit) = painted_at(x, y) { return hit; }
+    act_at(k, x, y).map(|pair| pair.1)
+}

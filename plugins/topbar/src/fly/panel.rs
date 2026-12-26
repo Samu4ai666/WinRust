@@ -13,6 +13,8 @@ pub fn init(hi: HINSTANCE) {
 
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
+    mixer::dismiss();
+    wheel::cancel();
     let h = FH.replace(null_mut());
     unsafe {
         close_pin_group(h, true);
@@ -31,17 +33,20 @@ pub fn close() {
     }
     unsafe {
         // closed mid-drag (it lost the focus with the button held): the release never comes here, so the slider
-        // would stay grabbed and the next click in a later flyout would end it (with the volume sound)
-        if DRAG.replace(0) != 0 && GetCapture() == h {
+        // would stay grabbed and the next click in a later flyout would end it
+        slider_drag::cancel();
+        if GetCapture() == h {
             ReleaseCapture();
         }
         repaint_bar(); // the search pill drops the typed text
         kill_ghost();
         if winrust_common::motion::enabled() {
+            // The fading layered window must not intercept clicks on what's underneath.
+            SetWindowLongW(h, GWL_EXSTYLE, GetWindowLongW(h, GWL_EXSTYLE) | WS_EX_TRANSPARENT as i32);
             GHOST.set((h, now_ms(), FIN.get()));
             KillTimer(h, 1);
             KillTimer(h, 2);
-            SetTimer(h, 3, 15, None);
+            crate::frame_clock::stop_hover(h); KillTimer(h,909); winrust_common::frames::next(h, 3);
         } else {
             crate::liquid::forget(h);
             DestroyWindow(h); // with Windows' animation effects off there is no fade-out
@@ -67,7 +72,7 @@ pub(super) fn opening_opacity(now: u64) -> f32 {
     if !winrust_common::motion::enabled() {
         return 1.0; // there at once with Windows' animation effects off
     }
-    let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
+    let t = (now.saturating_sub(T0.get()) as f32 / 80.0).min(1.0);
     1.0 - (1.0 - t).powi(3)
 }
 
@@ -93,7 +98,7 @@ pub(super) unsafe fn anim_step(hw: HWND) {
             kill_ghost();
         } else if hw == FH.get() {
             let (x, y) = FIN.get();
-            SetLayeredWindowAttributes(hw, 0, 255, LWA_ALPHA);
+            SetLayeredWindowAttributes(hw, 0, crate::paint::atmosphere::fade(1.0), LWA_ALPHA);
             SetWindowPos(hw, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             KillTimer(hw, 3);
         } else {
@@ -104,7 +109,7 @@ pub(super) unsafe fn anim_step(hw: HWND) {
     if hw == g {
         let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
         let q = t * t;
-        SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
+        SetLayeredWindowAttributes(hw, 0, crate::paint::atmosphere::fade(1.0 - q), LWA_ALPHA);
         SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
             kill_ghost();
@@ -113,10 +118,10 @@ pub(super) unsafe fn anim_step(hw: HWND) {
         }
     } else if hw == FH.get() {
         let p = opening_opacity(now);
-        SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        SetLayeredWindowAttributes(hw, 0, crate::paint::atmosphere::fade(p), LWA_ALPHA);
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        if now.saturating_sub(T0.get()) >= 220 {
+        if now.saturating_sub(T0.get()) >= 80 {
             if is_open(Kind::Cal) { hover_calendar(hw); }
             KillTimer(hw, 3);
         } else {
@@ -133,7 +138,7 @@ pub fn toggle_click(k: Kind) {
     let (dk, t) = DEACT.replace((None, 0));
     // the island's month closed by this click is not this button's panel: the bar's clock opens the whole calendar
     let island_month = k == Kind::Cal && CAL_MINI.get();
-    if dk == Some(k) && !island_month && unsafe { now_ms() }.saturating_sub(t) < 400 {
+    if dk == Some(k) && !island_month && unsafe { now_ms() }.saturating_sub(t) < 90 {
         return;
     }
     toggle(k);

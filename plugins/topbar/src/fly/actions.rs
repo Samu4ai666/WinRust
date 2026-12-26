@@ -2,27 +2,6 @@
 
 use super::*;
 
-pub(super) unsafe fn slide(a: Act, x: i32, rect: RECT) -> bool {
-    let (left, len) = (rect.left + sc(8), rect.right - rect.left - sc(16 + SL_PCT_W));
-    if a == Act::VolSlide {
-        let (_, write) = crate::slider::volume_at(VOL.get().0, x, left, len);
-        if let Some(v) = write {
-            set_volume(v);
-            return true;
-        }
-        false
-    } else {
-        // the screen follows the drag, not only the release: write each level the pointer passes (#558)
-        let (v, write) = crate::slider::brightness_at(BRIGHT.get(), x, left, len);
-        BRIGHT.set(v);
-        if let Some(v) = write {
-            set_brightness(v);
-            return true;
-        }
-        false
-    }
-}
-
 // Keep plain and elevated Enter on the same result, including the initial favourites view.
 pub(super) fn enter_target(hw: HWND) -> Act {
     // Plain and elevated Enter share the same live hover / keyboard / default target.
@@ -80,16 +59,7 @@ pub(super) unsafe fn launch(i: usize) -> bool {
 pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
 
     match a {
-        Act::VolSlide | Act::BrightSlide => {
-            if a == Act::BrightSlide {
-                BRIGHT_READ.with_borrow_mut(ReadSlot::invalidate);
-            } else {
-                read_volume();
-            }
-            DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
-            SetCapture(FH.get());
-            slide(a, x, rect);
-        }
+        Act::VolSlide | Act::BrightSlide => slider_drag::begin(FH.get(), a, rect, x),
         Act::WifiMore => toggle(Kind::Wifi),
         Act::BtMore => toggle(Kind::Bt),
         Act::BtSwitch => match BT_ON.get().or_else(crate::quick::bluetooth) {
@@ -247,10 +217,11 @@ pub(super) unsafe fn run_act(a: Act, rect: RECT, x: i32) {
             }
         }
         Act::Mute => toggle_mute(),
-        Act::Mixer => {
-            close();
-            open_mixer();
+        Act::EditTiles => {
+            close_now();
+            crate::settings::edit_tiles();
         }
+        Act::Mixer => mixer::open_page(),
         Act::Outputs => output_menu(true),
         Act::Menu(i) => pick_menu(i as usize),
         Act::MenuClose(i) => {

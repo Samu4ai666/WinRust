@@ -166,7 +166,11 @@ pub(crate) unsafe fn click_after_press(h: i32, left: bool, mid: bool, press: Opt
                     // like the Windows taskbar: the active app's button minimizes it, a minimized one restores, any other raises
                     if press.is_some_and(|p| p.repeats(w as usize)) { return; }
                     let fg = GetForegroundWindow();
-                    if wins.contains(&fg) && IsIconic(fg) == 0 {
+                    if !GetPropW(w,wide("WinRust.Settings.Pulse.v1").as_ptr()).is_null() {
+                        // Only the settings panel opts in. Keep its current page on a task button click.
+                        if fg!=w || IsIconic(w)!=0 {bring(w);}
+                        PostMessageW(w,WM_APP+0x513,0,0);
+                    } else if wins.contains(&fg) && IsIconic(fg) == 0 {
                         note_minimize(fg);
                         ShowWindowAsync(fg, SW_MINIMIZE); // never wait for the app: a busy one held the bar
                     } else {

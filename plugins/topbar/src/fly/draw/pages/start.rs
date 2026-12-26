@@ -9,30 +9,29 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     let px = icon_px();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
     let q = QUERY.with_borrow(|q| q.clone());
 
-    if show_start_search() && RectVisible(dc, &r(0, 0, w, start_top())) != 0 {
+    if show_start_search() {
         // Search bar
         surface(dc, r(20, 20, w - 20, 56), card, sc(36));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
         SelectObject(dc, f_txt);
-        let field = r(64, 20, w - 64, 56);
+        let field = r(64, 20, w - 30, 56);
         if !ime::paint(dc, &q, field) {
             text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用", es: "Escribe para buscar aplicaciones", de: "Zum Suchen nach Apps tippen", fr: "Saisissez du texte pour rechercher des applications", tr: "Uygulama aramak için yaz", tw: "輸入以搜尋應用程式", uk: "Введіть для пошуку програм"), field, pal().dim, DT_LEFT);
         }
-        let (kr, ka) = (r(w - 58, 24, w - 26, 52), Act::Keyboard);
-        g(ka, kr, card, mix(card, pal().text, 0.1), sc(14));
-        SelectObject(dc, f_glyph);
-        text(dc, "\u{E765}", kr, if hot(ka) { pal().text } else { pal().dim }, DT_CENTER);
-        SelectObject(dc, f_txt);
     }
     // Optional mod store banner
-    if store_on() && RectVisible(dc, &r(20, start_top(), w - 20, start_top() + 52)) != 0 {
+    if store_on() {
         let (sr, sa) = (r(20, start_top(), w - 20, start_top() + 52), Act::Store);
-        let tint = mix(card, pal().accent, 0.16);
-        g(sa, sr, tint, mix(tint, pal().accent, 0.12), sc(12));
+        let amount = row_hover::level(sa, hot(sa));
+        if keynav::get()==keynav::Focus::Store{
+            fill(dc,RECT{top:sr.bottom+sc(1),bottom:sr.bottom+sc(4),left:sr.left+sc(10),right:sr.right-sc(10)},pal().accent,sc(2));
+        }
+        if amount > 0.001 {
+            fill(dc, sr, mix(pal().bg, mix(card, pal().accent, 0.12), amount), sc(12));
+        }
         fill(dc, RECT { left: sr.left, top: sr.top + sc(12), right: sr.left + sc(3), bottom: sr.bottom - sc(12) }, pal().accent, sc(3));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E719}", RECT { left: sr.left + sc(14), right: sr.left + sc(46), ..sr }, pal().accent, DT_CENTER);
@@ -47,7 +46,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     let active_drag = PIN_DRAG.get().filter(|d| d.active);
     let drag_on = active_drag.is_some();
     let sy = SCROLL_Y.get();
-    let layout = start_layout(w);
+    let layout = start_layout(w); row_hover::cache(&layout,SCROLL_Y.get());
     let vp_top = list_y();
     let vp_bot = start_vp_bottom();
     let hov = subtle_hover();
@@ -74,7 +73,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
         match node {
             StartNode::SectionHeader { text: heading, top, bottom } => {
                 let rc = start_node_rect(24, *top + 2, w - 24, *bottom - 6, sy);
-                if RectVisible(dc, &rc) != 0 {
+                if rc.bottom > sc(vp_top) && rc.top < sc(vp_bot) {
                     SelectObject(dc, f_semi);
                     text(dc, heading, rc, pal().text, DT_LEFT);
                     SelectObject(dc, f_txt);
@@ -82,7 +81,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
             }
             StartNode::LetterHeader { label, top, bottom } => {
                 let rc = start_node_rect(24, *top, w - 24, *bottom, sy);
-                if RectVisible(dc, &rc) != 0 {
+                if rc.bottom > sc(vp_top) && rc.top < sc(vp_bot) {
                     SelectObject(dc, f_label);
                     text(dc, label, rc, pal().text, DT_LEFT);
                     SelectObject(dc, f_txt);
@@ -96,8 +95,8 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                 let (gx, gy) = tile_glide_offset(&pin_item_glide_key(item), now);
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
                 let rc = RECT { left: rc.left + gx, top: rc.top + gy, right: rc.right + gx, bottom: rc.bottom + gy };
-                if RectVisible(dc, &rc) == 0 {
-                    continue; // scrolled away, or not part of this frame
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
                 }
                 let box_rc = tile_inset(rc);
                 let pulse = match item {
@@ -107,20 +106,20 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                     }),
                     _ => 0.0,
                 };
-                let sel = *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let sel = keynav::selected() && *idx == SEL.get() && OPEN_PIN_GROUP.get().is_none();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if pulse > 0.0 || sel {
                     BUSY.set(BUSY.get() || pulse > 0.0);
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::PinItem(*idx));
-                row_glow(dc, 2_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                let fade=if drag_on{0.0}else{row_hover::level(Act::PinItem(*idx),is_hot)}; if fade>0.005 {fill(dc,box_rc,mix(base,mix(hov,pal().accent,if sel{0.27}else{0.18}),fade),sc(8));}
                 draw_pin_tile(dc, rc, item, &apps, card, f_small, f_txt, px);
             }
             StartNode::AppRow { idx, left, top, right, bottom, tile } => {
                 let rc = start_node_rect(*left, *top, *right, *bottom, sy);
-                if RectVisible(dc, &rc) == 0 {
-                    continue; // scrolled away, or not part of this frame
+                if rc.bottom <= sc(vp_top) || rc.top >= sc(vp_bot) {
+                    continue;
                 }
                 let Some(app) = f.get(*idx).and_then(|&ai| apps.get(ai)) else { continue };
                 let box_rc = if *tile { tile_inset(rc) } else { rc };
@@ -128,14 +127,14 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
                     let age = now_ms().saturating_sub(j.1) as f32 / 1200.0;
                     if age < 1.0 && !j.0.is_empty() && app.path == wide(&j.0) { (1.0 - age) * (1.0 - age) } else { 0.0 }
                 });
-                let sel = (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
+                let sel = keynav::selected() && (layout.pin_count + *idx) == SEL.get() && OPEN_PIN_GROUP.get().is_none();
                 let base = if sel { mix(pal().bg, pal().accent, 0.12) } else { pal().bg };
                 if pulse > 0.0 || sel {
                     BUSY.set(BUSY.get() || pulse > 0.0);
                     fill(dc, box_rc, mix(base, pal().accent, 0.45 * pulse), sc(8));
                 }
                 let is_hot = !drag_on && over == Some(Act::App(*idx));
-                row_glow(dc, 3_000_000 + *idx as i32, is_hot, box_rc, base, if sel { mix(hov, pal().accent, 0.16) } else { hov }, sc(8));
+                let fade=if drag_on{0.0}else{row_hover::level(Act::App(*idx),is_hot)}; if fade>0.005 {fill(dc,box_rc,mix(base,mix(hov,pal().accent,if sel{0.27}else{0.18}),fade),sc(8));}
                 if sel && !*tile {
                     fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                 }
@@ -178,9 +177,7 @@ pub(in crate::fly::draw) unsafe fn paint_start(dc: HDC, _k: Kind, w: i32, h: i32
     }
 
     RestoreDC(dc, saved);
-    if RectVisible(dc, &r(0, vp_bot, w, h)) != 0 {
-        draw_start_footer(dc, w, h, f_glyph, f_small, over);
-    }
+    draw_start_footer(dc, w, h, f_glyph, f_small, over);
 
     if q.is_empty() {
         paint_open_group(dc, w, h, &apps, card, f_small, f_txt, f_title, px, active_drag);

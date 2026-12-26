@@ -97,7 +97,7 @@ mod fly_tests {
         assert!(super::has_exe_suffix("tool.exe"));
     }
 
-    use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+    use super::{flip_layout, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, GetUpdateRect, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
 
     #[test]
     fn outputs_mark_the_default_and_distinguish_identical_names() {
@@ -245,6 +245,11 @@ mod fly_tests {
 
             FLY.set(Some(Kind::Start));
             proc(hwnd, WM_MOUSEWHEEL, 120 << 16, 0);
+            if wheel::active() {
+                for i in 1..=20 { wheel::advance(hwnd, now_ms() + i * 24); }
+                assert!(!wheel::active());
+                row_hover::reset();
+            }
             assert_eq!(SCROLL_Y.get(), 0);
             assert_ne!(GetUpdateRect(hwnd, null_mut(), 0), 0);
             FH.set(null_mut());
@@ -278,17 +283,6 @@ mod fly_tests {
             assert!(is_open(Kind::Start) && IsWindow(FH.get()) != 0, "the press opens a real panel");
             close_now();
         }
-    }
-
-    #[test]
-    fn ranking() {
-        assert_eq!(score("visual studio code", "vis"), Some(0));
-        assert_eq!(score("visual studio code", "cod"), Some(1));
-        assert_eq!(score("visual studio code", "vsc"), Some(2));
-        assert_eq!(score("calculator", "cul"), Some(3));
-        assert_eq!(score("calculator", "xyz"), None);
-        assert_eq!(score("calculator", ""), None);
-        assert_eq!(score("v", "v"), Some(0)); // one-letter initials do not count, the prefix does
     }
 }
 
@@ -465,4 +459,24 @@ mod disconnect_tests {
         assert_eq!(disconnect_target(&nets, 1).map(|g| g.data1), Some(0x2222_2222));
         assert_eq!(disconnect_target(&nets, 2).map(|g| g.data1), None);
     }
+}
+
+#[test]
+fn quick_hover_uses_topmost_painted_target_and_replaced_layout() {
+    let area = RECT { left: 10, top: 10, right: 80, bottom: 60 };
+    let more = RECT { left: 50, top: 15, right: 75, bottom: 34 };
+    set_quick_hits(Some(vec![(area, Act::Tile(0)), (more, Act::WifiMore)]));
+    assert!(hover_at(Kind::Quick, 55, 22) == Some(Act::WifiMore));
+    assert!(hover_at(Kind::Quick, 75, 22) == Some(Act::Tile(0)));
+    assert!(hover_at(Kind::Quick, 80, 22).is_none());
+    set_quick_hits(Some(vec![(area, Act::Tile(1))]));
+    assert!(hover_at(Kind::Quick, 55, 22) == Some(Act::Tile(1)));
+    set_quick_hits(Some(vec![(area, Act::VolSlide)]));
+    assert!(!matches_painted(55, 22, Act::BrightSlide));
+    assert!(!matches_painted(80, 22, Act::VolSlide));
+    assert!(matches_painted(55, 22, Act::VolSlide));
+    set_quick_hits(Some(vec![(area, Act::BrightSlide)]));
+    assert!(matches_painted(55, 22, Act::BrightSlide));
+    set_quick_hits(None);
+    assert!(matches_painted(55, 22, Act::VolSlide));
 }

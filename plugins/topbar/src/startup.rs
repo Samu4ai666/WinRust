@@ -83,10 +83,7 @@ pub(super) fn run() {
             }
             return;
         }
-        // `topbar --preview quick|wifi|start|menu|lang|month|settings`: one flyout (or the settings window) on its own (no bar, no hooks),
-        // to look at a style change (`month`: the calendar the island's date opens); the process is closed by hand
-        // `topbar --end-app <window handle> [dry]`: what "End process" does for that window's app, without a bar (to
-        // check it on a window made for the test); with `dry` it only lists the processes in the trace file
+        // --preview opens one panel without the bar or hooks. The volume animation exits on its own.
         if let Some(h) = winrust_common::launch::args().skip_while(|a| a != "--end-app").nth(1).and_then(|h| h.parse::<isize>().ok()) {
             end_app(&[h as HWND], winrust_common::launch::args().any(|a| a == "dry"));
             return;
@@ -124,15 +121,17 @@ pub(super) fn run() {
             if let Some(file) = std::env::var_os("OXID_PREVIEW_SHOT") {
                 let _ = liquid::PICTURE.set(file.into());
             }
-            if p == "settings" {
+            if p == "volume" {
+                popups::game_volume::preview();
+            } else if p == "settings" {
                 settings::bar_settings();
+            } else if p == "bar-menu" {
+                fly::context_menu(barmon::width() / 2);
             } else if p == "menu" {
                 // an app button's menu with three windows, laid out like app_menu's; nothing in it acts
                 let row = |t: &str| fly::MItem::new(t).closable();
                 let items = vec![
-                    row("README.md - Notepad"),
-                    row("notes.txt - Notepad"),
-                    row("todo.txt - Notepad"),
+                    row("README.md - Notepad"), row("notes.txt - Notepad"), row("todo.txt - Notepad"),
                     fly::MItem::new(t!("Новое окно", "New window", ja: "新しいウィンドウ", pt: "Nova janela", zh: "新建窗口", es: "Nueva ventana", de: "Neues Fenster", fr: "Nouvelle fenêtre", tr: "Yeni pencere", tw: "開啟新視窗", uk: "Нове вікно")).sep(),
                     fly::MItem::new(t!("Завершить процесс", "End process", ja: "プロセスを終了", pt: "Finalizar processo", zh: "结束进程", es: "Finalizar proceso", de: "Prozess beenden", fr: "Terminer le processus", tr: "İşlemi sonlandır", tw: "結束處理程序", uk: "Завершити процес", cs: "Ukončit proces", ko: "프로세스 종료")).danger().sep(),
                     fly::MItem::new(t!("Закрыть все окна", "Close all windows", ja: "すべてのウィンドウを閉じる", pt: "Fechar todas as janelas", zh: "关闭所有窗口", es: "Cerrar todas las ventanas", de: "Alle Fenster schließen", fr: "Fermer toutes les fenêtres", tr: "Tüm pencereleri kapat", tw: "關閉所有視窗", uk: "Закрити всі вікна", cs: "Zavřít všechna okna", ko: "모든 창 닫기")).hint("Alt+F4"),
@@ -210,6 +209,7 @@ pub(super) fn run() {
         let fc = wide("topbar_trayfly");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fly_proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: fc.as_ptr(), ..zeroed() });
         TRAYFLY.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, fc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));
+        popups::game_volume::init();
         let tipc = wide("topbar_tip");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tip_proc), hInstance: hi, lpszClassName: tipc.as_ptr(), ..zeroed() });
         TIPWND.set(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, tipc.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), hi, null()));

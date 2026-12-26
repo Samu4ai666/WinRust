@@ -5,7 +5,7 @@ use super::*;
 pub(super) unsafe fn theme_rows() -> Vec<Row> {
     use i18n::style::{self as st, ALL, PALS};
     let mut v = vec![head(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题", es: "Tema", de: "Design", fr: "Thème", tr: "Tema", tw: "佈景主題", ko: "테마", uk: "Тема"))];
-    if st::custom_colors().is_some() && !st::following_windows() {
+    if st::atmos::current().is_none() && st::custom_colors().is_some() && !st::following_windows() {
         v.push(Row::new(t!("Цвета вашего вида остаются при смене темы", "Your look's colors stay on when you switch the theme", ja: "テーマを切り替えても外観の色はそのままです", pt: "As cores da sua aparência continuam ao trocar o tema", zh: "切换主题时，外观的颜色保持不变", es: "Los colores de tu aspecto se mantienen al cambiar el tema", tw: "切換佈景主題時，外觀的色彩會維持不變", uk: "Кольори вашого вигляду залишаються під час зміни теми"), Kind::Note, |_| {}));
     }
     for (k, &s) in ALL.iter().enumerate() {
@@ -14,27 +14,11 @@ pub(super) unsafe fn theme_rows() -> Vec<Row> {
             relook(false);
         }).swatch(PALS[k].accent).hint(if s.beta() { "BETA" } else { "" }));
     }
-    v.push(head(t!("Цвета поверх темы", "Colors on top of the theme", ja: "テーマの上に適用する色", pt: "Cores sobre o tema", zh: "在主题之上的颜色", es: "Colores sobre el tema", de: "Farben über dem Design", fr: "Couleurs personnalisées par-dessus le thème", tr: "Temanın üstüne renk ekle", tw: "覆蓋於佈景主題上的色彩", ko: "테마 색상 사용자 지정", uk: "Кольори поверх теми")));
-    let names = [
-        t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景", es: "Fondo", de: "Hintergrund", fr: "Arrière-plan", tr: "Arka plan", tw: "背景", ko: "배경", uk: "Тло"),
-        t!("Линии и рамки", "Lines and borders", ja: "線と枠", pt: "Linhas e bordas", zh: "线条与边框", es: "Líneas y bordes", de: "Linien und Rahmen", fr: "Lignes et bordures", tr: "Çizgiler ve kenarlıklar", tw: "線條與邊框", ko: "선 및 테두리", uk: "Лінії та рамки"),
-        t!("Наведение", "Hover", ja: "ホバー", pt: "Passar o mouse", zh: "悬停", es: "Al pasar el puntero", fr: "Survol", tr: "Üzerine gelince", tw: "滑鼠停留時", ko: "마우스를 올렸을 때", uk: "Наведення"),
-        t!("Нажатие и выбранное", "Pressed and selected", ja: "押下中と選択中", pt: "Pressionado e selecionado", zh: "按下和选中", es: "Presionado y seleccionado", de: "Gedrückt und ausgewählt", fr: "Enfoncé et sélectionné", tr: "Basılı ve seçili", tw: "按下與選取", ko: "눌림 및 선택", uk: "Натиснуте та вибране"),
-        t!("Акцент", "Accent", ja: "アクセント", pt: "Destaque", zh: "强调色", es: "Énfasis", de: "Akzent", fr: "Accentuation", tr: "Vurgu", tw: "強調色", ko: "강조색", uk: "Акцент"),
-        t!("Текст", "Text", ja: "テキスト", pt: "Texto", zh: "文本", es: "Texto", fr: "Texte", tr: "Metin", tw: "文字", ko: "글자 크기", uk: "Текст"),
-        t!("Второстепенный текст", "Secondary text", ja: "補助テキスト", pt: "Texto secundário", zh: "次要文本", es: "Texto secundario", de: "Sekundärer Text", fr: "Texte secondaire", tr: "İkincil metin", tw: "次要文字", ko: "보조 텍스트", uk: "Другорядний текст"),
-    ];
-    let cur = st::custom_colors().unwrap_or([u32::MAX; 7]);
-    let p = st::pal();
-    let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim]; // what is shown now: the dialog starts there
-    for (i, n) in names.into_iter().enumerate() {
-        let mine = if cur[i] != u32::MAX { t!("свой", "custom", ja: "カスタム", pt: "personalizada", zh: "自定义", es: "personalizado", de: "eigene", fr: "personnalisé", tr: "özel", tw: "自訂", ko: "사용자 지정", uk: "власний") } else { "" };
-        v.push(Row::new(n, Kind::Action, move |_| pick_color(i, now[i])).swatch(now[i]).hint(mine));
+    if let Some(name) = active_palette() {
+        v.push(palette_link(name));
+    } else {
+        manual_colors(&mut v);
     }
-    v.push(Row::new(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色", es: "Volver a los colores del tema", de: "Zurück zu den Farben des Designs", fr: "Rétablir les couleurs du thème", tr: "Temanın renklerine dön", tw: "還原為佈景主題色彩", ko: "테마 색상으로 되돌리기", uk: "Повернути кольори теми"), Kind::Danger, |_| {
-        st::reset_custom();
-        relook(false);
-    }));
     v.push(head(t!("Прозрачность", "Transparency", ja: "透明度", pt: "Transparência", zh: "透明度", es: "Transparencia", de: "Transparenz", fr: "Transparence", tr: "Saydamlık", tw: "透明度", ko: "투명도", uk: "Прозорість")));
     let opts: Vec<_> = st::OPACITIES.into_iter().map(|v| (v, pct(v))).collect();
     v.push(choice(t!("Непрозрачность панели", "Bar opacity", ja: "バーの不透明度", pt: "Opacidade da barra", zh: "任务栏不透明度", es: "Opacidad de la barra", de: "Deckkraft der Leiste", fr: "Opacité de la barre", tr: "Çubuk opaklığı", tw: "工作列不透明度", ko: "작업 표시줄 불투명도", uk: "Непрозорість панелі"), &opts, st::bar_opacity(), |v| {
@@ -66,6 +50,53 @@ pub(super) unsafe fn theme_rows() -> Vec<Row> {
         crate::set_opt(Opt::DimDelay, opt_v);
     }));
     v
+}
+
+fn active_palette() -> Option<&'static str> {
+    use i18n::style::atmos;
+    atmos::current()?;
+    atmos::NAMES.get(usize::from(atmos::config().preset.checked_sub(1)?)).copied()
+}
+
+fn palette_link(name: &str) -> Row {
+    let label = tf!("Цветами управляет тема {}", "{} controls the colors",
+        ja: "{} が色を管理しています", pt: "O tema {} define as cores", zh: "颜色由 {} 主题控制",
+        cs: "Barvy řídí motiv {}", es: "El tema {} controla los colores", de: "{} legt die Farben fest",
+        fr: "Le thème {} définit les couleurs", tr: "Renkleri {} teması belirler", tw: "色彩由 {} 佈景主題控制",
+        ko: "{} 테마에서 색상을 관리합니다", uk: "Кольорами керує тема {}", name);
+    Row::new(label, Kind::Action, |_| {
+        // This is specifically a WinRust theme picker even when Win+I is
+        // assigned to Windows Settings.
+        if let Some(exe) = crate::winrust_settings() {
+            i18n::launch::executable_args(&exe, &["ms-settings:personalization-colors"]);
+        }
+    }).hint(t!("Выбрать тему", "Change theme", ja: "テーマの変更", pt: "Alterar tema", zh: "更改主题", cs: "Změnit motiv", es: "Cambiar tema", de: "Design ändern", fr: "Changer de thème", tr: "Temayı değiştir", tw: "變更佈景主題", ko: "테마 변경", uk: "Змінити тему"))
+}
+
+unsafe fn manual_colors(v: &mut Vec<Row>) {
+    use i18n::style as st;
+    v.push(head(t!("Цвета поверх темы", "Colors on top of the theme", ja: "テーマの上に適用する色", pt: "Cores sobre o tema", zh: "在主题之上的颜色", es: "Colores sobre el tema", de: "Farben über dem Design", fr: "Couleurs personnalisées par-dessus le thème", tr: "Temanın üstüne renk ekle", tw: "覆蓋於佈景主題上的色彩", ko: "테마 색상 사용자 지정", uk: "Кольори поверх теми")));
+    let names = [
+        t!("Фон", "Background", ja: "背景", pt: "Fundo", zh: "背景", es: "Fondo", de: "Hintergrund", fr: "Arrière-plan", tr: "Arka plan", tw: "背景", ko: "배경", uk: "Тло"),
+        t!("Линии и рамки", "Lines and borders", ja: "線と枠", pt: "Linhas e bordas", zh: "线条与边框", es: "Líneas y bordes", de: "Linien und Rahmen", fr: "Lignes et bordures", tr: "Çizgiler ve kenarlıklar", tw: "線條與邊框", ko: "선 및 테두리", uk: "Лінії та рамки"),
+        t!("Наведение", "Hover", ja: "ホバー", pt: "Passar o mouse", zh: "悬停", es: "Al pasar el puntero", fr: "Survol", tr: "Üzerine gelince", tw: "滑鼠停留時", ko: "마우스를 올렸을 때", uk: "Наведення"),
+        t!("Нажатие и выбранное", "Pressed and selected", ja: "押下中と選択中", pt: "Pressionado e selecionado", zh: "按下和选中", es: "Presionado y seleccionado", de: "Gedrückt und ausgewählt", fr: "Enfoncé et sélectionné", tr: "Basılı ve seçili", tw: "按下與選取", ko: "눌림 및 선택", uk: "Натиснуте та вибране"),
+        t!("Акцент", "Accent", ja: "アクセント", pt: "Destaque", zh: "强调色", es: "Énfasis", de: "Akzent", fr: "Accentuation", tr: "Vurgu", tw: "強調色", ko: "강조색", uk: "Акцент"),
+        t!("Текст", "Text", ja: "テキスト", pt: "Texto", zh: "文本", es: "Texto", fr: "Texte", tr: "Metin", tw: "文字", ko: "글자 크기", uk: "Текст"),
+        t!("Второстепенный текст", "Secondary text", ja: "補助テキスト", pt: "Texto secundário", zh: "次要文本", es: "Texto secundario", de: "Sekundärer Text", fr: "Texte secondaire", tr: "İkincil metin", tw: "次要文字", ko: "보조 텍스트", uk: "Другорядний текст"),
+    ];
+    let cur = st::custom_colors().unwrap_or([u32::MAX; 7]);
+    let p = st::pal();
+    let now = [p.bg, p.line, p.hover, p.active, p.accent, p.text, p.dim]; // what is shown now: the dialog starts there
+    for (i, n) in names.into_iter().enumerate() {
+        let mine = if cur[i] != u32::MAX { t!("свой", "custom", ja: "カスタム", pt: "personalizada", zh: "自定义", es: "personalizado", de: "eigene", fr: "personnalisé", tr: "özel", tw: "自訂", ko: "사용자 지정", uk: "власний") } else { "" };
+        v.push(Row::new(n, Kind::Action, move |_| pick_color(i, now[i])).swatch(now[i]).hint(mine));
+    }
+    v.push(Row::new(t!("Вернуть цвета темы", "Back to the theme's colors", ja: "テーマの色に戻す", pt: "Voltar às cores do tema", zh: "恢复主题颜色", es: "Volver a los colores del tema", de: "Zurück zu den Farben des Designs", fr: "Rétablir les couleurs du thème", tr: "Temanın renklerine dön", tw: "還原為佈景主題色彩", ko: "테마 색상으로 되돌리기", uk: "Повернути кольори теми"), Kind::Danger, |_| {
+        if !manual_colors_allowed() { return; }
+        st::reset_custom();
+        relook(false);
+    }));
 }
 
 pub(super) unsafe fn saved_looks_rows() -> Vec<Row> {
@@ -208,4 +239,13 @@ pub(super) unsafe fn saved_looks_rows() -> Vec<Row> {
         }
     }
     v
+}
+
+#[cfg(test)]
+#[test]
+fn active_palette_can_be_found_by_name_without_a_color_write() {
+    for name in i18n::style::atmos::NAMES {
+        let row = palette_link(name);
+        assert!(row.live() && row.swatch.is_none() && row_matches(&row.label, &row.hint, name));
+    }
 }

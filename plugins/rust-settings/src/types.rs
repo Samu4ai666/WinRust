@@ -54,10 +54,10 @@ impl Dial {
             Dial::Bright => bright::level(),
         }
     }
-    pub(crate) fn set(self, v: f32) {
+    pub(crate) fn set(self, v: f32, output: Option<bright::Screen>) {
         match self {
             Dial::Sound(src) => audio::set_volume(src, v),
-            Dial::Bright => bright::set(v),
+            Dial::Bright => if let Some(output) = output { bright::set(output, v); },
         }
         if self == Dial::Sound(audio::Src::Out) {
             overview::set_volume(v);
@@ -68,6 +68,8 @@ impl Dial {
 /// A slider being dragged and the ends of its bar (device px).
 pub(crate) struct Drag {
     pub(crate) dial: Dial,
+    pub(crate) output: Option<bright::Screen>,
+    pub(crate) x: i32,
     pub(crate) l: i32,
     pub(crate) r: i32,
 }
@@ -115,6 +117,9 @@ pub(crate) enum Op {
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
     Look(u8), // a setting of the WinRust bar, see look.rs
+    Appearance(crate::look::Appearance),
+    MiniButton, // show the compact view button independently of the current style
+    Gallery, // show or hide the standard WinRust styles below this row
     WinRustAutoUpdate, // turns WinRust's scheduled auto-update on/off
     WinRustNotifyOnly, // switch between silent auto-install and notify-before-install
     LiveScreen, // which display the video rows below act on

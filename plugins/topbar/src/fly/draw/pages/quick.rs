@@ -4,6 +4,7 @@ use super::*;
 
 pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32, f_txt: HFONT, f_small: HFONT, f_glyph: HFONT, f_semi: HFONT, f_gs: HFONT, f_tiny: HFONT) {
     let card = card();
+    let theme = i18n::style::atmos::current();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
     let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
@@ -14,8 +15,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         let drawn = tiles_drawn();
         let lifted = TILE_GRAB.get().filter(|&g| dragging(g) && vis.contains(&g.0)).map(|g| g.0 as usize);
         // the dragged tile last, so it passes over the others
-        let mut ids: Vec<usize> = vis.into_iter().map(|i| i as usize).filter(|&i| Some(i) != lifted).collect();
-        ids.extend(lifted);
+        let ids = vis.into_iter().map(usize::from).filter(|&i| Some(i) != lifted).chain(lifted);
         for i in ids {
             let (glyph, label, sub) = &tiles[i];
             let (tl, tt) = drawn[i];
@@ -40,6 +40,14 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
                 SelectObject(dc, f_glyph);
                 text(dc, glyph, badge, ink, DT_CENTER);
             }
+            // Only confirmed "on" states get the check, never an unavailable
+            // radio, an action-only shortcut or a disconnected Wi-Fi network.
+            if let Some(t) = theme.filter(|_| on) {
+                let mark = r(tl + 30, tt + 32, tl + 45, tt + 47);
+                fill(dc, mark, t.good, sc(15));
+                SelectObject(dc, f_gs);
+                text(dc, "\u{E73E}", mark, t.pal.bg, DT_CENTER);
+            }
             if let Some(m) = more(i as u8) {
                 // the corner button is quiet until the pointer is on it
                 let mr = r(tl + 66, tt + 8, tl + 96, tt + 38);
@@ -56,11 +64,16 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
                 SelectObject(dc, f_gs);
                 text(dc, "\u{E711}", qr, if over == Some(qa) { pal().text } else { mix(pal().text, base, 0.45) }, DT_CENTER);
             }
-            SelectObject(dc, f_semi);
-            text(dc, label.as_str(), r(tl + 12, tt + 47, tl + 100, tt + 63), pal().text, DT_LEFT);
+            // Allow longer captions to fit the monospaced face without shortening
+            // localized names or changing the tile hit area.
+            let compact = theme.is_some() && label.chars().count() > 11;
+            SelectObject(dc, if compact { f_tiny } else { f_semi });
+            let left = if compact { 6 } else { 12 };
+            text(dc, label.as_str(), r(tl + left, tt + 47, tl + 100, tt + 63), pal().text, DT_LEFT);
             if !sub.is_empty() {
                 SelectObject(dc, f_tiny);
-                text(dc, sub, r(tl + 12, tt + 62, tl + 100, tt + 76), pal().dim, DT_LEFT);
+                let state = if on && theme.is_some() { lit_dim(pal().dim, pal().text) } else { pal().dim };
+                text(dc, sub, r(tl + left, tt + 62, tl + 100, tt + 76), state, DT_LEFT);
             }
         }
         // sliders sit together on one card
@@ -73,7 +86,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             SelectObject(dc, f_glyph);
             text(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
             let brc = rs.iter().find(|(_, a)| *a == Act::BrightSlide).unwrap().0;
-            track(dc, brc, b as f32 / 100.0);
+            track(dc, brc, slider_drag::fraction(Act::BrightSlide, b as f32 / 100.0));
             SelectObject(dc, f_semi);
             text(dc, &format!("{}%", b.clamp(0, 100)), RECT { left: brc.right - sc(SL_PCT_W), right: brc.right - sc(4), ..brc }, pal().dim, DT_RIGHT);
             y += 44;
@@ -83,9 +96,9 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
         text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
         let vrc = rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0;
         let vpct = if muted { 0 } else { vol.max(0) };
-        track(dc, vrc, vpct as f32 / 100.0);
+        track(dc, vrc, slider_drag::fraction(Act::VolSlide, vpct as f32 / 100.0));
         SelectObject(dc, f_semi);
-        text(dc, &format!("{}%", vpct.clamp(0, 100)), RECT { left: vrc.right - sc(SL_PCT_W), right: vrc.right - sc(4), ..vrc }, pal().dim, DT_RIGHT);
+        text(dc, &format!("{}%", vpct.clamp(0, 100)), RECT { left: vrc.right - sc(SL_PCT_W), right: vrc.right - sc(4), ..vrc }, if muted { theme.map_or(pal().dim, |t| t.bad) } else { pal().dim }, DT_RIGHT);
         if let Some(&(mr, _)) = rs.iter().find(|(_, a)| *a == Act::Mixer) {
             g(Act::Mixer, RECT { top: mr.top + sc(2), bottom: mr.bottom - sc(2), ..mr }, card, mix(card, pal().text, 0.08), sc(36));
             SelectObject(dc, f_glyph);
@@ -149,10 +162,17 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             SelectObject(dc, f_semi);
             text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
+        let edit = r(w - 102, h - 50, w - 62, h - 10);
+        let he = over == Some(Act::EditTiles);
+        panel(dc, edit, card, edge(card), sc(40));
+        g(Act::EditTiles, inset(edit, 1), card, mix(card, pal().accent, 0.18), sc(38));
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E70F}", edit, if he { pal().accent } else { pal().text }, DT_CENTER);
         let gear = r(w - 54, h - 50, w - 14, h - 10);
         let hg = over == Some(Act::Settings("ms-settings:"));
         panel(dc, gear, card, edge(card), sc(40));
         g(Act::Settings("ms-settings:"), inset(gear, 1), card, if hg { mix(card, pal().accent, 0.18) } else { mix(card, pal().text, 0.08) }, sc(38));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E713}", gear, if hg { pal().accent } else { pal().text }, DT_CENTER);
+    set_quick_hits(Some(rs));
 }

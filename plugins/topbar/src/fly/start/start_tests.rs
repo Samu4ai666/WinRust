@@ -18,6 +18,20 @@ fn grouped_keeps_leading_apps_out_of_open_folders() {
 }
 
 #[test]
+fn start_entry_matches_multilingual_initials() {
+    for (name, query) in [
+        ("Ёлки и Сосны", "ёис"),
+        ("Öffentliche Bücher", "öb"),
+        ("WinRust — Редактор-2", "wр2"),
+        ("7-Zip File Manager", "7zfm"),
+    ] {
+        let app = AppEntry::new(name.into(), wide("app.exe"), false);
+        assert_eq!(app.initials, query, "{name}");
+        assert_eq!(winrust_common::apps::score_pre(&app.lower, &app.initials, query, query.chars().count()), Some(2));
+    }
+}
+
+#[test]
 fn hidden_search_returns_for_typing_and_ime() {
     assert!(search_visible(false, true, false));
     assert!(!search_visible(true, true, false));
@@ -148,7 +162,8 @@ mod pinyin_tests {
 
     #[test]
     fn pinyin_matches_by_score_pre() {
-        let (full, ini) = &pinyin_keys("微信")[0];
+        let app = AppEntry::new("微信".into(), wide("wechat.exe"), false);
+        let (full, ini) = &app.pinyin[0];
         assert_eq!(score_pre(full, ini, "weixin", 6), Some(0));
         assert_eq!(score_pre(full, ini, "wx", 2), Some(2));
         assert_eq!(score_pre(full, ini, "xin", 3), Some(3));

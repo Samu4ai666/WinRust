@@ -221,7 +221,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     let (pct, ac) = BAT.get();
     if pct >= 0 {
         let x = xv + sc(SYS_VOL);
-        let col = battery_color(pct, ac, SAVER.load(Relaxed), pal().text);
+        let col = atmosphere::signal(battery_color(pct, ac, SAVER.load(Relaxed), pal().text));
         let (bw, bh) = (icon_sc(SYS_BAT_W), icon_sc(11));
         let by = mid - bh / 2;
         fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4)); // outline

@@ -111,12 +111,12 @@ pub(crate) unsafe fn heading_at(list: HWND, x: i32, y: i32) -> Option<usize> {
 
 /// Paints a group heading in one style for both views: a chevron (folded / unfolded), the title in the accent colour,
 /// a hairline underneath and the soft hover tint; the chevron and title sit exactly like the details view's rows.
-pub(crate) unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded: bool, hot: bool) {
+pub(crate) unsafe fn draw_group_heading(dc: HDC, area: RECT, title: &str, folded: bool, hot: f32) {
     let bg = listbg();
     let b = CreateSolidBrush(bg);
     FillRect(dc, &area, b);
     DeleteObject(b);
-    if hot { fill(dc, area, mix(bg, pal().text, 0.055), 0); }
+    if hot > 0. { fill(dc, area, mix(bg, pal().text, 0.055 * hot), 0); }
     SetBkMode(dc, TRANSPARENT as i32);
     let x0 = area.left + sc(14);
     let glyph = font(11, 400, winrust_common::style::icon_face()) as HFONT;
@@ -138,10 +138,11 @@ pub(crate) unsafe fn grouped_icons_draw(lp: LPARAM) -> LRESULT {
         CDDS_PREPAINT => CDRF_NOTIFYPOSTPAINT as isize,
         CDDS_POSTPAINT => {
             let (list, dc) = (cd.nmcd.hdr.hwndFrom, cd.nmcd.hdc);
+            trail::tint_grid(list, dc);
             let hot = HDRHOT.get();
             for (b, band, folded) in icon_heading_bands(list) {
                 let title = ST.with(|c| c.try_borrow().ok().and_then(|s| s.groups.get(b).cloned())).unwrap_or_default();
-                draw_group_heading(dc, band, &title, folded, hot == b as isize);
+                draw_group_heading(dc, band, &title, folded, if hot == b as isize { 1. } else { 0. });
             }
             CDRF_DODEFAULT as isize
         }

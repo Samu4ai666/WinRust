@@ -101,9 +101,13 @@ pub(super) unsafe fn draw_drag_ghost(dc: HDC, d: PinDrag, pin_items: &[crate::st
 }
 
 pub(super) unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, f_small: HFONT, over: Option<Act>) {
+    let over=keynav::action().filter(|a|matches!(a,Act::Power(_)|Act::PowerNo|Act::PowerGo(_))).or(over);
     let n = power_order().len() as i32;
     for (rc, a) in power_rects(w, h) {
         let key = rc.top * 4096 + rc.left + 1_000_000;
+        if keynav::action()==Some(a){
+            fill(dc,RECT{top:rc.bottom+sc(2),bottom:rc.bottom+sc(5),left:rc.left+sc(4),right:rc.right-sc(4)},pal().accent,sc(2));
+        }
         match a {
             Act::Power(p) => {
                 glow(dc, key, over == Some(a), rc, pal().bg, pal().hover, sc(8));
@@ -147,5 +151,18 @@ pub(super) unsafe fn draw_start_footer(dc: HDC, w: i32, h: i32, f_glyph: HFONT, 
         }
     };
     let (room, ink) = if asks_power() { (274, pal().text) } else { (16 + 44 * n + 8, pal().dim) }; // what the buttons take
-    text(dc, &hint, r(24, h - 52, w - room, h - 12), ink, DT_LEFT);
+    let mut label = r(24, h - 52, w - room, h - 12);
+    if !asks_power() && i18n::style::atmos::current().is_some() && i18n::style::atmos::config().scenery {
+        // The illustration uses only spare room in the footer. A long user
+        // name, power hint or translated message has priority over the art.
+        let mut size: SIZE = zeroed();
+        let name = wide(&hint);
+        let x = label.right - sc(90);
+        if GetTextExtentPoint32W(dc, name.as_ptr(), name.len() as i32 - 1, &mut size) != 0
+            && label.left + size.cx + sc(18) <= x {
+            i18n::style::atmos::scene(dc, x, sc(h - 49), sc(90), sc(33));
+            label.right = x - sc(8);
+        }
+    }
+    text(dc, &hint, label, ink, DT_LEFT);
 }

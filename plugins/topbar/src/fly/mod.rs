@@ -1,13 +1,14 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
-mod appicons;
+mod keynav; mod row_hover; mod wheel; mod appicons;
 mod start;
 mod start_pins_ui;
 mod radio;
 mod bt;
 mod calendar;
+mod mixer;
 mod quick_time;
-mod tiles;
+pub(crate) mod tiles;
 pub(crate) mod menus; // the bar's right-click menu; its labels are shown in the settings' Bar menu page too
 mod admin;
 mod uninstall;
@@ -15,10 +16,10 @@ pub(super) use admin::{Launcher, start_admin_key};
 pub(crate) use admin::diff_user_label;
 mod draw;
 pub(crate) use draw::win7;
-mod hover;
 mod ime;
 mod reads;
 mod actions;
+mod slider_drag;
 mod actions_panel;
 mod layout;
 mod open;
@@ -33,7 +34,6 @@ mod wnd_mouse;
 mod tests;
 use actions::*;
 use actions::launch; // ours, not the bar's of the same name
-use hover::*;
 use layout::*;
 use open::*;
 pub(crate) use open::preview_start_settings;
@@ -83,7 +83,8 @@ pub enum Kind {
 enum Act {
     VolSlide,
     Outputs,
-    Mixer, // the button after the volume slider: Windows' volume mixer, one slider per app
+    EditTiles,
+    Mixer, // inline mixer on the Quick page
     BrightSlide,
     Mute,
     WifiSwitch,

@@ -28,6 +28,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
     // No debounce here: a Win press right after the panel closed (or while it is still fading out) must open it. The bar is
     // WS_EX_NOACTIVATE, so the click that closes the panel never comes back as a second toggle of its own.
     close();
+    DEACT.set((None, 0));
     crate::liquid::note("open: start");
     unsafe {
         HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
@@ -44,7 +45,10 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         NOTE.set(String::new());
         CONFIRM.set(-1);
         POWER_MENU.set(false);
-        OVER.set(None);
+        row_hover::reset(); OVER.set(None);
+        keynav::set(keynav::Focus::Search);
+        let mut start_pt:POINT=zeroed();
+        let seed_start=k==Kind::Start && GetCursorPos(&mut start_pt)!=0;
         if k == Kind::Cal {
             let t = display_now();
             CAL.set((t.wYear as i32, t.wMonth as i32));
@@ -72,7 +76,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
                 }
             }
             Kind::Quick => {
-                read_volume();
+                if !PREVIEW.load(Relaxed) { poll_volume(); }
                 // a refusal that came back after the last panel closed is old news: do not open Settings for it now
                 crate::quick::take_radio_denied();
                 crate::quick::refresh();
@@ -156,7 +160,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             if glass {
                 crate::mac_glass(hw); // also tells Windows not to round the window: the glass has its own corners
             } else {
-                SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { 255 }, LWA_ALPHA); // starts invisible, anim_step fades it in
+                SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { crate::paint::atmosphere::fade(1.0) }, LWA_ALPHA); // starts invisible, anim_step fades it in
             }
             if k == Kind::Start {
                 // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
@@ -189,6 +193,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
         });
         if hw.is_null() { return; }
         crate::liquid::note("open: window made");
+        if seed_start{row_hover::seed(hw,start_pt);}
         ShowWindow(hw, if activate { SW_SHOW } else { SW_SHOWNOACTIVATE });
         if k == Kind::Cal { hover_calendar(hw); }
         crate::liquid::note("open: shown");
@@ -212,7 +217,7 @@ fn show_panel(k: Kind, catalog: Option<std::thread::JoinHandle<()>>, activate: b
             SetTimer(hw, 1, 1000, None);
         }
         if animate || glass {
-            SetTimer(hw, 3, 15, None);
+            winrust_common::frames::next(hw, 3);
         }
     }
 }

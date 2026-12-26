@@ -2,6 +2,8 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+mod transition;
+
 
 thread_local! {
     pub(super) static SWWND: Cell<HWND> = const { Cell::new(null_mut()) }; // the Alt+Tab switcher
@@ -9,6 +11,7 @@ thread_local! {
     static ORIGIN: Cell<HWND> = const { Cell::new(null_mut()) };
     pub(super) static SW_MON: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // the monitor it is shown on
     pub(super) static SW_CARDS: RefCell<(Vec<RECT>, Vec<Option<thumbs::Thumbnail>>)> = const { RefCell::new((Vec::new(), Vec::new())) }; // card rects, DWM previews
+    static SW_X: Cell<Option<usize>> = const { Cell::new(None) };
     pub(super) static SW_HOVER: Cell<Option<usize>> = const { Cell::new(None) };
     pub(super) static SW_CLOSE_PRESS: Cell<Option<HWND>> = const { Cell::new(None) };
     // where the pointer was when the cards were laid out: a window appearing under a still pointer gets a WM_MOUSEMOVE,
@@ -93,15 +96,26 @@ pub(super) unsafe fn alt_tab(back: bool) {
         // Own the foreground until the handoff, even when the cursor was not clipped.
         force_fg(sw);
     } else {
+        let before = transition::targets();
+        // Keyboard navigation takes ownership again even after a mouse pass.
+        anchor_keyboard(cursor());
         SW.with_borrow_mut(|(v, i)| *i = if back { (*i + v.len() - 1) % v.len() } else { (*i + 1) % v.len() });
+        transition::change(sw, before);
+        return;
     }
     InvalidateRect(sw, null(), 0);
 }
 
+fn anchor_keyboard(at: (i32,i32)) {
+    SW_HOVER.set(None);
+    SW_X.set(None);
+    SW_PT.set(Some(at));
+}
+
 /// Sizes the switcher for its windows (centered on its monitor) and puts the live previews on the cards.
 pub(super) unsafe fn sw_layout(sw: HWND) {
-    SW_HOVER.set(None);
-    SW_PT.set(Some(cursor()));
+    transition::reset(sw);
+    anchor_keyboard(cursor());
     let mon = SW_MON.get();
     let (scr, sch) = (mon.right - mon.left, mon.bottom - mon.top);
     let pad = sc(thumbs::GAP) + sc(4);
@@ -187,6 +201,7 @@ pub(super) unsafe fn toggle_task_grid() {
 
 pub(super) unsafe fn alt_done(cancel: bool) {
     let sw = SWWND.get();
+    transition::reset(sw);
     KillTimer(sw, SW_CLIP_TIMER);
     outside_click::unwatch();
     let previous = ORIGIN.take();
@@ -211,15 +226,6 @@ pub(super) unsafe fn alt_done(cancel: bool) {
     }
 }
 
-#[test]
-fn switcher_hands_off_before_hiding() {
-    let order = RefCell::new(Vec::new());
-    handoff(Some(42), |w| order.borrow_mut().push(w), || order.borrow_mut().push(0));
-    assert_eq!(order.take(), [42, 0]);
-    handoff(None::<i32>, |_| unreachable!(), || order.borrow_mut().push(0));
-    assert_eq!(order.take(), [0]);
-}
-
 pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
@@ -229,7 +235,12 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
     });
     let close_shown = |k| SW_HOVER.get() == Some(k) || SW.with_borrow(|(_, i)| *i == k);
     match msg {
-        WM_PAINT => SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| thumbs::paint(hwnd, v, r, ids, Some(*sel), SW_HOVER.get()))),
+        WM_PAINT => SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| {
+            thumbs::paint(hwnd, v, r, ids, |k| transition::level(k, *sel));
+        })),
+        frame_clock::MSG if frame_clock::accept(hwnd, wp) => transition::tick(hwnd),
+        WM_TIMER if wp == transition::TIMER => transition::tick(hwnd),
+        WM_DESTROY => transition::reset(hwnd),
         thumbs::CARD_ICON_READY => thumbs::take_exe_icons(),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         WM_MOUSEMOVE => {
@@ -240,19 +251,20 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
             let hit = at();
-            let hover_changed = SW_HOVER.replace(hit) != hit;
+            let before = transition::targets();
+            SW_HOVER.set(hit);
             // Even when hovering does not pick a window, show which card can be closed.
-            let selection_changed = opt(Opt::NoAltHover) == 0 && hit.is_some_and(|k|
-                SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k)) != k);
-            // the close box turns red under the pointer: repaint when it enters or leaves it, not only on a new card (#862)
-            thread_local!(static ON_X: Cell<bool> = const { Cell::new(false) });
-            let on_x = hit.is_some_and(close_at);
-            if ON_X.replace(on_x) != on_x || hover_changed || selection_changed {
-                InvalidateRect(hwnd, null(), 0);
+            if let Some(k) = hit.filter(|_| opt(Opt::NoAltHover) == 0) {
+                SW.with_borrow_mut(|(_, i)| *i = k);
             }
+            SW_X.set(hit.filter(|&k| close_at(k)));
+            transition::change(hwnd, before);
         }
         WM_MOUSELEAVE => {
-            if SW_HOVER.take().is_some() { InvalidateRect(hwnd, null(), 0); }
+            let before = transition::targets();
+            SW_HOVER.set(None);
+            SW_X.set(None);
+            transition::change(hwnd, before);
         }
         WM_LBUTTONDOWN => {
             let hit = at().filter(|&k| close_at(k) && close_shown(k));
@@ -283,118 +295,4 @@ pub(super) unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    fn filtered(
-        wins: &[u32], foreground: Option<u32>, monitor_of: impl Fn(u32) -> Option<char>, pointer: impl FnOnce() -> Option<char>, on: bool,
-    ) -> (Vec<u32>, Option<char>) {
-        let mut ids = wins.to_vec();
-        let target = super::per_monitor(&mut ids, foreground, monitor_of, pointer, on);
-        (ids, target)
-    }
-
-    // windows are numbers, monitors letters: 'P' the primary, 'S' a secondary
-    fn on(wins: &[(u32, char)], foreground: Option<u32>, pointer: Option<char>) -> (Vec<u32>, Option<char>) {
-        let ids: Vec<u32> = wins.iter().map(|w| w.0).collect();
-        filtered(&ids, foreground, |w| wins.iter().find(|x| x.0 == w).map(|x| x.1), || pointer, true)
-    }
-
-    // the pointer must not be asked when the foreground window is listed
-    fn on_foreground(wins: &[(u32, char)], foreground: u32) -> (Vec<u32>, Option<char>) {
-        let ids: Vec<u32> = wins.iter().map(|w| w.0).collect();
-        let asked = Cell::new(false);
-        let r = filtered(&ids, Some(foreground), |w| wins.iter().find(|x| x.0 == w).map(|x| x.1), || { asked.set(true); Some('P') }, true);
-        assert!(!asked.get(), "the pointer was asked although the foreground window is listed");
-        r
-    }
-
-    #[test]
-    fn off_lists_every_window_in_order_without_asking_for_monitors() {
-        let wins = [3, 1, 4, 2];
-        let r = filtered(&wins, Some(3), |_| -> Option<char> { panic!("monitor asked when off") }, || panic!("pointer asked when off"), false);
-        assert_eq!(r, (vec![3, 1, 4, 2], None));
-        let r = filtered(&[], None, |_| -> Option<char> { panic!("monitor asked when off") }, || panic!("pointer asked when off"), false);
-        assert_eq!(r, (vec![], None));
-    }
-
-    #[test]
-    fn foreground_on_the_primary_keeps_its_windows_in_order() {
-        let wins = [(1, 'P'), (2, 'S'), (3, 'P'), (4, 'S'), (5, 'P')];
-        assert_eq!(on_foreground(&wins, 1), (vec![1, 3, 5], Some('P')));
-    }
-
-    #[test]
-    fn foreground_alone_on_the_primary_lists_only_itself() {
-        let wins = [(1, 'P'), (2, 'S'), (3, 'S')];
-        assert_eq!(on_foreground(&wins, 1), (vec![1], Some('P')));
-    }
-
-    #[test]
-    fn foreground_alone_on_a_secondary_lists_only_itself() {
-        let wins = [(1, 'S'), (2, 'P'), (3, 'P')];
-        assert_eq!(on_foreground(&wins, 1), (vec![1], Some('S')));
-    }
-
-    #[test]
-    fn foreground_on_a_secondary_keeps_its_windows_in_order() {
-        let wins = [(1, 'S'), (2, 'P'), (3, 'S'), (4, 'P'), (5, 'S')];
-        assert_eq!(on_foreground(&wins, 1), (vec![1, 3, 5], Some('S')));
-    }
-
-    #[test]
-    fn the_pointer_cannot_override_a_listed_foreground() {
-        let wins = [(1, 'S'), (2, 'P'), (3, 'S')];
-        assert_eq!(on(&wins, Some(1), Some('P')), (vec![1, 3], Some('S')));
-        // also when the foreground is not first (no foreground tiering by the caller)
-        assert_eq!(on(&wins, Some(3), Some('P')), (vec![1, 3], Some('S')));
-    }
-
-    #[test]
-    fn unlisted_foreground_takes_the_pointers_monitor_not_the_first_windows() {
-        // the desktop or the bar (99) is active, the pointer is on the primary, the first window is on a secondary
-        let wins = [(1, 'S'), (2, 'P'), (3, 'S'), (4, 'P')];
-        assert_eq!(on(&wins, Some(99), Some('P')), (vec![2, 4], Some('P')));
-        assert_eq!(on(&wins, None, Some('P')), (vec![2, 4], Some('P')));
-    }
-
-    #[test]
-    fn unlisted_foreground_with_nothing_on_the_pointers_monitor_lists_nothing() {
-        let wins = [(1, 'S'), (2, 'S')];
-        assert_eq!(on(&wins, Some(99), Some('P')), (vec![], Some('P')));
-    }
-
-    #[test]
-    fn no_windows_list_nothing() {
-        assert_eq!(on(&[], Some(99), Some('P')), (vec![], Some('P')));
-        assert_eq!(on(&[], None, None), (vec![], None));
-    }
-
-    #[test]
-    fn an_unknown_monitor_fails_closed() {
-        let wins = [(1, 'S'), (2, 'P')];
-        // no pointer monitor (cursor and bar monitor both failed)
-        assert_eq!(on(&wins, Some(99), None), (vec![], None));
-        // the foreground window's monitor is gone (window destroyed): the pointer does not stand in for it
-        let ids = [1, 2, 3];
-        let r = filtered(&ids, Some(1), |w| [(2, 'P'), (3, 'S')].iter().find(|x| x.0 == w).map(|x| x.1), || Some('P'), true);
-        assert_eq!(r, (vec![], None));
-        // a window without a monitor is never listed
-        let r = filtered(&ids, Some(2), |w| [(1, 'P'), (2, 'P')].iter().find(|x| x.0 == w).map(|x| x.1), || None, true);
-        assert_eq!(r, (vec![1, 2], Some('P')));
-    }
-
-    #[test]
-    fn the_alt_order_tiers_survive_the_filter() {
-        // z-order: a topmost overlay (1) first; the foreground (3) on a secondary, as are 4 and the overlay
-        let z = [(1, 'S'), (2, 'P'), (3, 'S'), (4, 'S')];
-        let mut ids = z.map(|w| w.0).to_vec();
-        let buffer = ids.as_ptr();
-        let target = super::per_monitor(&mut ids, Some(3), |w| z.iter().find(|x| x.0 == w).map(|x| x.1), || Some('P'), true);
-        assert_eq!(target, Some('S'));
-        assert_eq!(ids.as_ptr(), buffer);
-        assert_eq!(ids, [1, 3, 4]);
-        let listed: Vec<_> = ids.iter().map(|&w| (w, w == 1)).collect();
-        assert_eq!(super::super::alt_order::switcher_order(&listed, Some(3)), [3, 4, 1]);
-    }
-}
+mod tests;

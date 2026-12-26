@@ -162,7 +162,7 @@ pub(super) fn update_at_power() -> bool {
     crate::mac() && crate::mac::update_waits()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct QuickState {
     pub(super) access: bool,
     pub(super) saver: bool,
@@ -187,6 +187,10 @@ impl QuickState {
 // ---------- window proc ----------
 
 pub(super) unsafe fn query_changed(hw: HWND) {
+    wheel::cancel();
+    row_hover::editing();
+    if asks_power(){CONFIRM.set(-1);}
+    keynav::set(keynav::Focus::Search);
     close_pin_group(hw, false);
     POWER_MENU.set(false);
     cancel_pin_drag(true);

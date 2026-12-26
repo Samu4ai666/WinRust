@@ -10,15 +10,32 @@ pub(super) unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LP
     r
 }
 
-unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+pub(super) unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCDESTROY { crate::frame_clock::stop_hover(hw); }
+    if msg == crate::frame_clock::HOVER || (msg == WM_TIMER && wp == 909) {
+        if hw == FH.get() && (msg == WM_TIMER || crate::frame_clock::accept_kind(hw, wp, msg)) { row_hover::tick(hw); }
+        return 0;
+    }
+    if msg == WM_TIMER && wp == slider_drag::TIMER {
+        KillTimer(hw, wp);
+        if hw == FH.get() && FLY.get() == Some(Kind::Quick) { slider_drag::tick(hw); }
+        return 0;
+    }
+    if msg == WM_TIMER && wp == wheel::TIMER {
+        KillTimer(hw, wp);
+        if hw == FH.get() && FLY.get() == Some(Kind::Start) { wheel::advance(hw, now_ms()); }
+        return 0;
+    }
     if msg == WM_TIMER && wp == 3 {
         anim_step(hw); // also for the fading-out ghost window
         return 0;
     }
     if hw != FH.get() {
+        if msg == WM_NCHITTEST && GHOST.get().0 == hw { return HTTRANSPARENT as LRESULT; }
         return DefWindowProcW(hw, msg, wp, lp); // ghost or a window still being created
     }
     let Some(k) = FLY.get() else { return DefWindowProcW(hw, msg, wp, lp) };
+    if k == Kind::Quick && mixer::handle(hw, msg, wp, lp) { return 0; }
     if ((k == Kind::Start && GROUP_RENAME.with_borrow(|r| r.is_none())) || (k == Kind::Cal && !CAL_MINI.get()))
         && let Some(result) = ime::message(hw, msg, wp, lp)
     {
@@ -89,7 +106,11 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 RECLAIM_TRIES.set(8);
                 SetTimer(hw, RECLAIM_TIMER, 15, None);
             } else {
-                DEACT.set((Some(k), now_ms()));
+                // Only a press that transfers activation to our bar can be a duplicate.
+                let next = lp as HWND;
+                let bar = !next.is_null() && (next == BAR.load(Relaxed) as HWND || crate::second::is_bar(next));
+                let pressed = GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0;
+                DEACT.set((if bar && pressed { Some(k) } else { None }, now_ms()));
                 close();
             }
         }
@@ -117,19 +138,21 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             } else {
                 KillTimer(hw, RECLAIM_TIMER);
                 RECLAIM_TRIES.set(0);
-                DEACT.set((Some(k), now_ms()));
+                DEACT.set((None, 0));
                 close();
             }
         }
         WM_DROPFILES => on_files(hw, wp as HDROP),
-        WM_TIMER if wp == 2 => next_frame(hw),
+        WM_TIMER if wp == 2 => {
+            InvalidateRect(hw, null(), 0);
+        }
         WM_TIMER if wp == CARET_TIMER_ID => {
             CARET_ON.set(!CARET_ON.get());
             InvalidateRect(hw, null(), 0);
         }
         WM_TIMER => {
             if k == Kind::Cal {
-                crate::notif::refresh();
+                if !CAL_MINI.get() { crate::notif::refresh(); }
                 if !refresh_calendar() { return 0; }
                 hover_calendar(hw);
             }
@@ -148,12 +171,13 @@ unsafe fn proc_at(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             InvalidateRect(hw, null(), 0);
         }
         WM_CAPTURECHANGED => {
+            slider_drag::cancel();
             end_group_rename_drag();
             cancel_pin_drag(false);
             TILE_GRAB.set(None); // the button came up elsewhere: the tile must not stay stuck to the pointer
             InvalidateRect(hw, null(), 0);
         }
-        WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
+        WM_MOUSELEAVE | WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONUP | WM_MOUSEWHEEL
             | winrust_common::touch::WM_GESTURENOTIFY | winrust_common::touch::WM_GESTURE => {
             return wnd_mouse::on_mouse(hw, msg, wp, lp, k, x, y);
         }

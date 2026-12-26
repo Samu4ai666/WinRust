@@ -2,9 +2,16 @@
 
 use super::*;
 
+pub(super) fn manual_colors_allowed() -> bool {
+    i18n::style::atmos::current().is_none() && !bar_settings_locked()
+}
+
 /// One colour of the look, from the Windows colour dialog.
 pub(super) unsafe fn pick_color(i: usize, now: u32) {
+    if !manual_colors_allowed() { return; }
     if let Some(c) = ask_color(WIN.get(), now) {
+        // ChooseColorW pumps messages. The active theme may have changed.
+        if !manual_colors_allowed() { return; }
         i18n::style::set_custom_color(i, Some(c));
         relook(false);
     }

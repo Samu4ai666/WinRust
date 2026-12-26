@@ -16,9 +16,15 @@ impl Surface {
         let (bitmap,bits)=if dib {crate::mac::dib(output,w,h)}else{(CreateCompatibleBitmap(output,w,h),null_mut())};
         if bitmap.is_null(){return false;}
         let old=SelectObject(self.dc,bitmap);
+        if old.is_null() {DeleteObject(bitmap);return false;}
         if self.bitmap.is_null() {self.original=old;} else {DeleteObject(self.bitmap);}
         self.bitmap=bitmap; self.bits=bits; self.wh=(w,h,dib);
         true
+    }
+    // Only for unclipped drawing on this surface's own top-down 32-bit DIB.
+    pub fn direct_fills(&self) -> Option<crate::liquid::Frame> {
+        let (w,h,dib)=self.wh;
+        (dib && !self.bits.is_null()).then(|| crate::liquid::frame(self.dc,self.bits,w,h))
     }
     pub unsafe fn font(&mut self, face:&'static str, px:i32, weight:i32)->HFONT{
         if let Some(f)=self.fonts.iter().find(|f| (f.0,f.1,f.2)==(face,px,weight)){return f.3;}

@@ -3,7 +3,7 @@ use super::*;
 /// glass with their icons scaled smoothly, the chosen row filled in the system blue, quiet power buttons at the foot.
 /// The rows sit where rects() puts them, so clicks, keys and scrolling work as in the other styles.
 /// The Control Center on glass (the layout is described at QW).
-pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, f_small, f_glyph, f_gs, f_semi]: [HFONT; 5]) {
+pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn Fn(Act) -> bool, [f_txt, f_small, f_glyph, f_gs, f_semi, f_tiny]: [HFONT; 6]) {
     use crate::mac::{fill_round, wash};
     let rs = rects(Kind::Quick);
     let at = |a: Act| rs.iter().find(|x| x.1 == a).map(|x| x.0);
@@ -11,7 +11,6 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
     let light = style().light();
     let white = rgb(255, 255, 255);
     let soft = mix(pal().text, pal().dim, 0.45); // names under the round buttons, icons that do nothing
-    let f_tiny = CreateFontW(-sc(11), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr());
     // a round icon button: lit in the accent when on, a patch of lighter glass when off
     let badge = |rc: RECT, on: bool, over: bool| {
         if on {
@@ -27,15 +26,14 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
     let lifted = grab.map(|g| g.0 as usize);
     // the place each tile is in, or is making for while one is dragged over the others; the dragged one keeps the
     // shape of the place it was taken from until it is dropped
-    let to = visible_order(
+    let to = crate::fly::tiles::visibility::filtered(
         match grab {
             Some((t, _, (x, y))) => tile_under(x, y).map_or(order(), |u| moved(order(), t, u)),
             None => order(),
         },
         tile_caps(),
     );
-    let mut ids: Vec<usize> = vis.into_iter().map(|i| i as usize).filter(|&i| Some(i) != lifted).collect();
-    ids.extend(lifted); // last, so it passes over the others
+    let ids = vis.iter().copied().map(usize::from).filter(|&i| Some(i) != lifted).chain(lifted); // last, so it passes over the others
     for i in ids {
         let (glyph, label, sub) = &tiles[i];
         let up = lifted == Some(i);
@@ -59,7 +57,7 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
             let b = r(tl + 10, tt + 12, tl + 46, tt + 48);
             badge(b, on, false);
             icon(b);
-            let arrow = if up { None } else { more_rect(i as u8) };
+            let arrow = if up { None } else { vis.iter().position(|&id| usize::from(id) == i).and_then(|slot| more_at(i as u8, slot)) };
             let right = tl + tw - if arrow.is_some() { 36 } else { 10 };
             SelectObject(dc, f_semi);
             if sub.is_empty() {
@@ -112,10 +110,10 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
     let mut y = sl_top();
     let b = BRIGHT.get();
     if b >= 0 {
-        slider(y, b as f32 / 100.0, "\u{E706}", soft, None);
+        slider(y, slider_drag::fraction(Act::BrightSlide, b as f32 / 100.0), "\u{E706}", soft, None);
         y += 44;
     }
-    slider(y, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 }, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { BAD } else { pal().text }, Some(Act::Mute));
+    slider(y, slider_drag::fraction(Act::VolSlide, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 }), if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, if muted { BAD } else { pal().text }, Some(Act::Mute));
     // where the sound goes: the device's name in a capsule, a click lists the others to switch to
     if let Some(row) = at(Act::Outputs) {
         wash(dc, row, if hot(Act::Outputs) { 0.17 } else { 0.08 }, (row.bottom - row.top) / 2);
@@ -169,11 +167,36 @@ pub(in crate::fly::draw) unsafe fn mac_quick(dc: HDC, w: i32, h: i32, hot: &dyn 
         SelectObject(dc, f_semi);
         text(dc, &format!("{pct}%"), r(QM + 44, h - QM - 36, QM + 90, h - QM), pal().text, DT_LEFT);
     }
+    if let Some(edit) = at(Act::EditTiles) {
+        wash(dc, edit, if hot(Act::EditTiles) { 0.18 } else { 0.09 }, sc(18));
+        SelectObject(dc, f_glyph);
+        text(dc, "\u{E70F}", edit, pal().text, DT_CENTER);
+    }
     if let Some(gear) = at(Act::Settings("ms-settings:")) {
         wash(dc, gear, if hot(Act::Settings("ms-settings:")) { 0.18 } else { 0.09 }, sc(18));
         SelectObject(dc, f_glyph);
         text(dc, "\u{E713}", gear, pal().text, DT_CENTER);
     }
     SelectObject(dc, f_txt);
-    DeleteObject(f_tiny);
+    set_quick_hits(Some(rs));
+}
+
+#[cfg(test)]
+#[test]
+fn oxid_tile_labels_reuse_medium_weight_at_each_scale() {
+    use windows_sys::Win32::Graphics::Gdi::{GetObjectW, LOGFONTW};
+    let mut surface = crate::surface::Surface::default();
+    for dpi in [96, 144, 192] {
+        let px = 11 * dpi / 96;
+        unsafe {
+            let font = surface.font("Segoe UI", px, OXID_TILE_WEIGHT);
+            assert!(!font.is_null());
+            assert_eq!(font, surface.font("Segoe UI", px, OXID_TILE_WEIGHT));
+            assert_ne!(font, surface.font("Segoe UI", px, 400));
+            let mut info = LOGFONTW::default();
+            let bytes = std::mem::size_of::<LOGFONTW>() as i32;
+            assert_eq!(GetObjectW(font, bytes, (&raw mut info).cast()), bytes);
+            assert_eq!((info.lfHeight, info.lfWeight), (-px, 500));
+        }
+    }
 }

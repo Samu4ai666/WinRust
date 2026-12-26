@@ -5,6 +5,10 @@ use super::*;
 
 pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
     match wp {
+        popups::game_volume::RETRY => {
+            KillTimer(hwnd,wp);
+            if FULLSCREEN.load(Relaxed) { popups::game_volume::check(VOL.get()); }
+        }
         _ if wp == DIM_TIMER => dim::tick(hwnd),
         _ if wp == 41 => mac::width_step(hwnd),
         _ if wp == 43 => {
@@ -127,6 +131,9 @@ pub(super) unsafe fn on_timer(hwnd: HWND, wp: WPARAM) {
             repaint_if_changed(hwnd, false);
         }
         _ => {
+            if wp == 1 && BAR.load(Relaxed) == hwnd as isize && i18n::style::atmos::changed() {
+                PostMessageW(hwnd, i18n::style::msg(), 0, 0);
+            }
             second::follow_hidden(); // a display taken off or put back on the list in rust-settings
             if bar_sliding() {
                 return;

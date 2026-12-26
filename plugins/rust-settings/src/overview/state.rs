@@ -23,7 +23,7 @@ pub(super) struct Disp {
 pub(super) struct Net {
     pub(super) wifi: bool,
     pub(super) name: String,
-    pub(super) good: bool,
+    pub(super) internet: Option<bool>,
 }
 
 /// The state of the other cards.
@@ -43,7 +43,9 @@ thread_local! {
     pub(super) static DISP: RefCell<Disp> = RefCell::new(Disp::default());
     pub(super) static SNAP: RefCell<Arc<Snap>> = RefCell::new(Arc::default());
 }
-static NEW: Mutex<Option<Snap>> = Mutex::new(None);
+// A background refresh begun before a drag can finish after the button is up.
+thread_local! { static OUTPUT_REV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+static NEW: Mutex<Option<(u64, Snap)>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 impl Snap {
@@ -52,7 +54,7 @@ impl Snap {
         let net = up.map(|a| Net {
             wifi: a.wifi,
             name: if a.wifi { wifi::list().into_iter().find(|n| n.connected).map(|n| n.ssid) } else { None }.unwrap_or_else(|| a.status()),
-            good: a.internet != Some(false),
+            internet: a.internet,
         });
         let sys = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).unwrap_or('C');
         let drives = power::drives();
@@ -80,13 +82,14 @@ pub(crate) fn refresh() {
         return;
     }
     let old = SNAP.with_borrow(Arc::clone);
+    let rev = OUTPUT_REV.get();
     std::thread::spawn(move || {
         unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).ok().ok() };
         let s = Snap::read();
         BUSY.store(false, Relaxed);
         if s != *old {
             if let Ok(mut n) = NEW.lock() {
-                *n = Some(s);
+                *n = Some((rev, s));
             }
             unsafe { PostMessageW(MAIN.load(Relaxed) as HWND, WM_SNAP, 0, 0) };
         }
@@ -95,9 +98,9 @@ pub(crate) fn refresh() {
 
 /// WM_SNAP: what the thread read becomes what is shown; a volume being dragged stays under the pointer.
 pub(crate) fn take(dragging: bool) {
-    let Some(mut s) = NEW.lock().ok().and_then(|mut n| n.take()) else { return };
+    let Some((rev, mut s)) = NEW.lock().ok().and_then(|mut n| n.take()) else { return };
     SNAP.with_borrow_mut(|cur| {
-        if dragging {
+        if dragging || rev != OUTPUT_REV.get() {
             s.volume = cur.volume;
         }
         *cur = Arc::new(s);
@@ -106,11 +109,16 @@ pub(crate) fn take(dragging: bool) {
 
 /// Shows a volume that was just set.
 pub(crate) fn set_volume(v: f32) {
+    OUTPUT_REV.set(OUTPUT_REV.get().wrapping_add(1));
     SNAP.with_borrow_mut(|s| Arc::make_mut(s).volume = Some(v));
 }
 
 /// Reads the selected display again: on opening the view and after a change of its mode.
 pub(crate) fn read_display() {
+    if mini::reuse_display() {
+        DISP.with_borrow_mut(|d| d.night = ext::night_kelvin() > 0);
+        return;
+    }
     let cur = display::current();
     let rates = cur.map_or(vec![], |c| display::rates_at(&display::modes(), c));
     let segs = segments(&rates, cur.map_or(0, |c| c.hz));
@@ -128,7 +136,11 @@ pub(crate) enum Badge {
 
 pub(crate) fn badge(page: usize) -> Option<Badge> {
     match page {
-        NET_PAGE => SNAP.with_borrow(|s| s.net.as_ref().map(|n| if n.good { Badge::Good(connected_text().into()) } else { Badge::Warn })),
+        NET_PAGE => SNAP.with_borrow(|s| s.net.as_ref().map(|n| match n.internet {
+            Some(true) => Badge::Good(connected_text().into()),
+            Some(false) => Badge::Warn,
+            None => Badge::Plain(connected_text().into()),
+        })),
         BT_PAGE => {
             let n = bt::state().paired.iter().filter(|d| d.connected).count();
             (n > 0).then(|| Badge::Plain(n.to_string()))

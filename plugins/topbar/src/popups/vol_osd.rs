@@ -10,10 +10,6 @@ pub(super) unsafe fn hint_font(height: i32) -> HFONT {
     CreateFontW(-height, 0, 0, 0, if mac() { 500 } else { 400 }, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
 }
 
-pub(crate) fn request_vol_osd() {
-    VOL_OSD_PENDING.store(true, Relaxed);
-}
-
 /// Speaker glyph for the volume OSD pill.
 pub(super) fn vol_osd_glyph(vol: i32, muted: bool) -> &'static str {
     if muted || vol <= 0 {
@@ -61,8 +57,7 @@ pub(super) fn vol_osd_pos(
     (x, y)
 }
 
-unsafe fn paint_vol_osd_content(dc: HDC, w: i32, h: i32) {
-    let (vol, muted) = VOL.get();
+unsafe fn paint_vol_osd_content(dc: HDC, w: i32, h: i32, (vol, muted): (i32,bool)) {
     let vol = vol.max(0);
     let f_glyph = CreateFontW(
         -sc(18), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
@@ -103,7 +98,7 @@ pub(super) unsafe fn paint_vol_osd(hwnd: HWND, wdc: HDC, r: RECT) {
         let old = SelectObject(dc, bmp);
         let _frame = liquid::frame(dc, bits, r.right, r.bottom);
         liquid::base(hwnd, bits, r.right, r.bottom, sc(16), liquid::Mat::Panel, false);
-        paint_vol_osd_content(dc, r.right, r.bottom);
+        paint_vol_osd_content(dc, r.right, r.bottom, VOL.get());
         drop(_frame);
         liquid::present(hwnd, dc, bits, r.right, r.bottom);
         SelectObject(dc, old);
@@ -111,6 +106,11 @@ pub(super) unsafe fn paint_vol_osd(hwnd: HWND, wdc: HDC, r: RECT) {
         DeleteDC(dc);
         return;
     }
+    paint_solid(wdc, r, VOL.get());
+}
+
+pub(super) unsafe fn paint_solid(wdc: HDC, r: RECT, level: (i32,bool)) {
+    if r.right <= 0 || r.bottom <= 0 { return; }
     let bmp = CreateCompatibleBitmap(wdc, r.right, r.bottom);
     let dc = CreateCompatibleDC(wdc);
     if dc.is_null() || bmp.is_null() {
@@ -122,8 +122,10 @@ pub(super) unsafe fn paint_vol_osd(hwnd: HWND, wdc: HDC, r: RECT) {
     let border = if style().light() { mix(pal().bg, pal().dim, 0.28) } else { mix(pal().bg, pal().text, 0.14) };
     let rad = rr(16);
     fill(dc, r, border, rad);
-    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, (rad - 2).max(0));
-    paint_vol_osd_content(dc, r.right, r.bottom);
+    let inner = RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 };
+    fill(dc, inner, pal().bg, (rad - 2).max(0));
+    crate::paint::atmosphere::paper(dc, inner, (rad - 2).max(0));
+    paint_vol_osd_content(dc, r.right, r.bottom, level);
     BitBlt(wdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     DeleteObject(bmp);

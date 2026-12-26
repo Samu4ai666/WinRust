@@ -93,6 +93,7 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let list = cd.nmcd.hdr.hwndFrom;
                 let mut cr: RECT = std::mem::zeroed();
                 GetClientRect(list, &mut cr);
+                trail::tint_grid(list, cd.nmcd.hdc);
                 if let Some(mr) = marquee_rect_for(list) { draw_marquee(cd.nmcd.hdc, cr, mr); }
                 CDRF_DODEFAULT as isize
             }
@@ -168,18 +169,18 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             if hdr {
                 // a group heading: a chevron (folded / unfolded) and its name in the accent colour, never highlighted
                 let folded = ST.with_borrow(|st| st.collapsed.contains(&name[1..]));
-                draw_group_heading(dc, rc(r.left, r.top, right, r.bottom), &name[1..], folded, ROWHOT.get() == i as isize);
+                draw_group_heading(dc, rc(r.left, r.top, right, r.bottom), &name[1..], folded, row_hover(list, i));
                 return CDRF_SKIPDEFAULT as isize;
             }
             let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0; // or a drag is over it
-            let hot = ROWHOT.get() == i as isize;
+            let hot = crate::ui::row_hover(list, i);
             let focus = GetFocus() == list;
             let spacing = compact::cur();
             let pill = rc(sc(CARD_X), r.top + sc(spacing.card_top), right - sc(CARD_X), r.bottom - sc(spacing.card_bottom));
             let bg = match (sel, focus) {
-                (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
+                (true, true) => mix(listbg(), pal().accent, 0.20 + hot * 0.06),
                 (true, false) => mix(listbg(), pal().text, 0.10),
-                _ if hot => mix(listbg(), pal().text, 0.055),
+                _ if hot > 0. => mix(listbg(), pal().text, 0.055 * hot),
                 _ => listbg(),
             };
             if clip == clipcue::COPY {
@@ -220,8 +221,10 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &details, rc(x[1] + sc(10), pill.top, x[2] - sc(8), pill.bottom), dim, DT_LEFT);
             let kind = if drives { drive_text(&name, 2) } else { type_text(&name, is_dir) };
             text(dc, &kind, rc(x[2] + sc(10), pill.top, x[3] - sc(8), pill.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if drives || size != SIZE_UNKNOWN { // folders show their size once the background walk has found it
-                let capacity = if drives { drive_text(&name, 3) } else { size_text(size) };
+            let capacity = if drives { Some(drive_text(&name, 3)) } else if size != SIZE_UNKNOWN {
+                Some(size_text(size))
+            } else if is_dir { smart::preview(&name) } else { None };
+            if let Some(capacity) = capacity {
                 text(dc, &capacity, rc(x[3] + sc(10), pill.top, x[3] + cw[3] - sc(14), pill.bottom), dim, DT_LEFT);
             }
             SelectObject(dc, of);

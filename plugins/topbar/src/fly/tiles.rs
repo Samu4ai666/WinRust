@@ -3,6 +3,8 @@
 
 use super::*;
 
+pub(crate) mod visibility;
+
 pub(super) fn size(k: Kind) -> (i32, i32) {
     match k {
         Kind::Quick if crate::mac() => (QW, sl_top() + 44 * sliders() + Q_OUT + 6 + 60 + 10 + 36 + QM),
@@ -32,7 +34,7 @@ pub(super) fn tile_caps() -> TileCaps {
         bluetooth: crate::quick::has_bluetooth(),
         airplane: crate::quick::has_airplane(),
         hotspot: crate::quick::has_hotspot(),
-        // not on the glass panel: its row of round switches has room for five
+        // The VPN tile's quit action is available on the regular panel only.
         vpn: crate::quick::has_vpn() && !crate::mac(),
     }
 }
@@ -50,11 +52,11 @@ pub(super) fn visible_order(order: [u8; TILES as usize], caps: TileCaps) -> Vec<
 }
 
 pub(super) fn visible_tiles() -> Vec<u8> {
-    visible_order(order(), tile_caps())
+    visibility::filtered(order(), tile_caps())
 }
 
 pub(super) fn tile_rows_for(visible_count: usize) -> i32 {
-    visible_count.div_ceil(3).max(1) as i32
+    visible_count.div_ceil(3) as i32
 }
 
 /// Three quarters of a ring, starting at `angle` degrees, in the middle of `b`.
@@ -107,7 +109,8 @@ pub(super) fn round_rows(visible_count: usize) -> i32 {
 
 /// The first slider's row.
 pub(super) fn sl_top() -> i32 {
-    if crate::mac() { Q_ROUND_Y + Q_ROUND.1 * round_rows(visible_tiles().len()) + 6 } else { 16 + TILE_DY * tile_rows_for(visible_tiles().len()) + 4 }
+    let n = visible_tiles().len();
+    if crate::mac() { visibility::glass_sliders(n) } else { 16 + TILE_DY * tile_rows_for(n) + 4 }
 }
 
 /// Width and height of the tile in grid place `p`, unscaled.
@@ -122,15 +125,17 @@ pub(super) fn place_of(id: u8) -> usize {
 
 /// The tile as it lies in the grid, scaled; `None` when hidden on this PC.
 pub(super) fn tile_rect(id: u8) -> Option<RECT> {
-    let p = visible_tiles().iter().position(|&x| x == id)?;
+    visible_tiles().iter().position(|&x| x == id).map(quick_slot_rect)
+}
+
+pub(super) fn quick_slot_rect(p: usize) -> RECT {
     let ((l, t), (w, h)) = (slot(p), slot_size(p));
-    Some(r(l, t, l + w, t + h))
+    r(l, t, l + w, t + h)
 }
 
 /// Where the arrow to a tile's list or settings page is, if it has one in this place.
-pub(super) fn more_rect(id: u8) -> Option<(RECT, Act)> {
+pub(super) fn more_at(id: u8, p: usize) -> Option<(RECT, Act)> {
     let a = more(id)?;
-    let p = visible_tiles().iter().position(|&x| x == id)?;
     let (l, t) = slot(p);
     if !crate::mac() {
         return Some((r(l + 66, t + 8, l + 96, t + 38), a));
@@ -140,7 +145,8 @@ pub(super) fn more_rect(id: u8) -> Option<(RECT, Act)> {
 
 /// The VPN tile's cross, while Mullvad is left running with the VPN off.
 pub(super) fn vpn_quit_rect(id: u8) -> Option<(RECT, Act)> {
-    let (l, t) = tile_at(id).filter(|_| id == 9 && !crate::mac() && crate::quick::vpn_left_open())?;
+    if id != 9 || crate::mac() || !crate::quick::vpn_left_open() { return None; }
+    let (l, t) = tile_at(id)?;
     Some((r(l + 45, t + 12, l + 67, t + 34), Act::VpnQuit))
 }
 
@@ -202,7 +208,7 @@ pub(super) fn slot(p: usize) -> (i32, i32) {
     } else if p < 4 {
         (QM + (Q_WIDE.0 + 8) * (p % 2) as i32, QM + (Q_WIDE.1 + 8) * (p / 2) as i32)
     } else {
-        (QM + Q_ROUND.0 * ((p as i32 - 4) % 5), Q_ROUND_Y + Q_ROUND.1 * ((p as i32 - 4) / 5))
+        (QM + Q_ROUND.0 * ((p - 4) % 5) as i32, Q_ROUND_Y + Q_ROUND.1 * ((p - 4) / 5) as i32)
     }
 }
 
@@ -213,9 +219,9 @@ pub(super) fn tile_at(id: u8) -> Option<(i32, i32)> {
 
 /// The visible tile whose place is under client point `x, y`.
 pub(super) fn tile_under(x: i32, y: i32) -> Option<u8> {
-    visible_tiles().into_iter().find(|&i| {
-        let Some(rc) = tile_rect(i) else { return false };
-        x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom
+    visible_tiles().into_iter().enumerate().find_map(|(p, id)| {
+        let rc = quick_slot_rect(p);
+        (x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom).then_some(id)
     })
 }
 
@@ -241,12 +247,12 @@ pub(super) unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
         Some((t, _, (x, y))) => tile_under(x, y).map_or(order(), |u| moved(order(), t, u)),
         None => order(),
     };
-    let vis = visible_order(o, caps);
+    let vis = visibility::filtered(o, caps);
     let mut pos = TILE_POS.get();
-    for (id, p) in pos.iter_mut().enumerate() {
-        let Some(vis_pos) = vis.iter().position(|&x| x as usize == id) else {
-            continue;
-        };
+    let animate = winrust_common::motion::enabled();
+    for (vis_pos, &id) in vis.iter().enumerate() {
+        let id = id as usize;
+        let p = &mut pos[id];
         let to = match grab {
             Some((t, (dx, dy), (x, y))) if t as usize == id => {
                 let (l, tp) = tile_at(t).unwrap_or_else(|| slot(vis_pos));
@@ -258,7 +264,7 @@ pub(super) unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
                 (l as f32, tp as f32)
             }
         };
-        if grab.is_some_and(|g| g.0 as usize == id) || !winrust_common::motion::enabled() {
+        if grab.is_some_and(|g| g.0 as usize == id) || !animate || *p == to {
             *p = to; // the dragged tile follows the pointer; the rest snap into their places with animation effects off
         } else {
             *p = (glide(p.0, to.0, dt), glide(p.1, to.1, dt));

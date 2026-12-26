@@ -19,7 +19,7 @@ pub(super) unsafe extern "system" fn snap_proc(_: windows_sys::Win32::UI::Access
     drag_watch(ev == 0x000A);
     if ev == 0x000A {
         // the drag starts: its size, so that the end can tell a move (magnet) from a resize (left alone)
-        let r = frame(w);
+        let r = if stick(){frame(w)}else{zeroed()};
         DRAG_SIZE.set((r.right - r.left, r.bottom - r.top));
         snapview::start(w);
         return;

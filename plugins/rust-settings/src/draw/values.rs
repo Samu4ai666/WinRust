@@ -23,6 +23,13 @@ pub(crate) fn stale() {
     security::stale();
 }
 
+pub(crate) fn cached_level(i: usize) -> Option<Option<f32>> {
+    VALUES.with_borrow(|m| match m.get(&i) {
+        Some(Value::Level(v)) => Some(*v),
+        _ => None,
+    })
+}
+
 pub(super) fn value(i: usize, read: impl FnOnce() -> Value) -> Value {
     if let Some(v) = VALUES.with_borrow(|m| m.get(&i).cloned()) {
         return v;

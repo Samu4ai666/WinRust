@@ -173,3 +173,18 @@ fn screenshot_shortcut_rejects_conflicts() {
     assert_eq!(check_screenshot_shortcut(Action::BarScreenshot, Shortcut::new(MOD_CONTROL | MOD_SHIFT, b'P' as u32), &t, false), Ok(()));
     assert!(shot_conflict_msg(Action::BarSnip).contains(Action::BarSnip.label()));
 }
+
+#[test]
+fn reset_page_has_one_danger_action_and_no_header_target() {
+    let r = unsafe { rows_extra::reset_rows() };
+    assert_eq!(r.iter().filter(|row| row.live()).count(), 1);
+    assert!(r.iter().any(|row| matches!(row.kind, Kind::Danger)));
+    for index in 0..sections().len() {
+        assert_eq!(section_reset_visible(index, ""), index != RESET_PAGE);
+        assert!(!section_reset_visible(index, "reset"));
+    }
+    for unknown in [sections().len(), usize::MAX] {
+        assert!(!section_reset_visible(unknown, ""));
+        assert!(unsafe { rows(unknown) }.is_empty());
+    }
+}

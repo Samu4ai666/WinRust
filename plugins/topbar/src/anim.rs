@@ -69,7 +69,9 @@ pub(super) unsafe fn hv(key: i32, on: bool) -> f32 {
     let now = now_ms();
     let v = HV.with_borrow_mut(|m| {
         let e = m.entry(key).or_insert((0.0, now));
-        let dt = now.saturating_sub(e.1).min(50) as f32; // a long pause must not make the first frame jump
+        let elapsed = now.saturating_sub(e.1);
+        // A newly entered flyout item starts at a single frame, even after idle.
+        let dt = if key >= 1_000_000 && elapsed > 40 { 7. } else { elapsed.min(50) as f32 }; // a long pause must not make the first frame jump
         e.1 = now;
         let (up, down) = if mac() { (85.0, 150.0) } else { (130.0, 180.0) };
         e.0 = if e.0 < target { (e.0 + dt / up).min(target) } else { (e.0 - dt / down).max(target) };
@@ -170,6 +172,11 @@ unsafe fn set_hi_res_timer(on: bool) {
     if ACTIVE.replace(on) == on {
         return;
     }
+    request_timer_resolution(on);
+}
+
+/// Each animation owner pairs its request with its own release, even if a bar slide overlaps.
+pub(super) unsafe fn request_timer_resolution(on: bool) {
     type TimePeriod = unsafe extern "system" fn(u32) -> u32;
     static FNS: std::sync::OnceLock<(Option<TimePeriod>, Option<TimePeriod>)> = std::sync::OnceLock::new();
     let (begin, end) = *FNS.get_or_init(|| {

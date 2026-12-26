@@ -160,7 +160,9 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             let k = if grip { -1 } else { nav_hit(y).map_or(-1, |i| i as i32) };
             let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             TrackMouseEvent(&mut tme);
-            if NAVHOT.replace(k) != k || NAV_GRIP_HOT.replace(grip) != grip { InvalidateRect(h, ptr::null(), 0); }
+            let row_changed = NAVHOT.replace(k) != k;
+            let grip_changed = NAV_GRIP_HOT.replace(grip) != grip;
+            if row_changed || grip_changed { InvalidateRect(h, ptr::null(), 0); }
             // a pressed pin that moves past the drag distance is being dragged to another place in the list
             if let Some((i, y0, moving)) = NAVDRAG.get() {
                 if moving || (y - y0).abs() >= GetSystemMetrics(SM_CYDRAG) {

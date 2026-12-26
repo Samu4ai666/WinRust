@@ -3,6 +3,7 @@
 
 use super::*;
 
+pub(crate) mod atmosphere;
 mod bar;
 mod icons;
 mod logo;

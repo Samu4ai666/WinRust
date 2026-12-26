@@ -41,7 +41,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         reload_icons();
         relook(true);
         second::invalidate();
-        fly::invalidate();
+        crate::paint::atmosphere::refresh_popups();
     }
     if msg != 0 && msg == SH_MSG.get() {
         if wp == 5 && lp != 0 {
@@ -147,7 +147,10 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         ALT_UP if wp == 2 => alt_close(SW.with_borrow(|(_, i)| *i)),
         ALT_UP => alt_done(wp == 1),
         VOLUME_READ => {
-            take_volume();
+            if let Some(old) = take_volume()
+                && FULLSCREEN.load(Relaxed) {
+                popups::game_volume::show(old);
+            }
             repaint_if_changed(hwnd, false);
         }
         TOAST => {
@@ -180,10 +183,16 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             mac::corner_hide();
             clip::start(wp == 6, lp as u32);
         }
+        VOLKEY if wp == 3 => {
+            // Read-only display check. Never interpret this request as a volume step.
+            read_volume();
+            return popups::game_volume::check(VOL.get()).0 as LRESULT;
+        }
         VOLKEY => {
+            let old = VOL.get();
             if wp == 2 { toggle_mute() } else { add_volume(if wp == 0 { 4 } else { -4 }) }
             KillTimer(hwnd, 2);
-            if show_tip(vol_tip(), tip_cx(&bar_layout(hwnd), VOL_I), false) {
+            if popups::show_volume_key(old) {
                 SetTimer(hwnd, 6, 1200, None);
             }
             InvalidateRect(hwnd, null(), 0);
@@ -246,7 +255,11 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             set_work_area(RECT { left: l, top: t, right: r, bottom: b }); // ours: give the strip back
             second::release();
             release_host(hwnd);
-            show_taskbar(OLD_STATE.get());
+            // The updater holds this process-specific marker only during a
+            // supervised restart. Ordinary exits still restore the native shell.
+            if !update_restart() {
+                show_taskbar(OLD_STATE.get());
+            }
             forget_taskbar_state();
             rec::finish(); // a recording's file does not play until it is closed
             announce(); // icons go back to explorer's tray

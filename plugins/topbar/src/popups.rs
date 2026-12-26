@@ -3,8 +3,6 @@
 
 use super::*;
 
-static VOL_OSD_PENDING: AtomicBool = AtomicBool::new(false);
-
 thread_local! {
     pub(super) static TIPWND: Cell<HWND> = const { Cell::new(null_mut()) };
     static TIP: RefCell<String> = const { RefCell::new(String::new()) };
@@ -26,6 +24,7 @@ mod notice_draw;
 mod overflow;
 mod tip_wnd;
 mod vol_osd;
+pub(crate) mod game_volume;
 
 use notice::thumb_drop;
 use notice_draw::notice_geo;
@@ -36,7 +35,6 @@ pub(crate) use overflow::{choose_shown, fly_over, fly_px, fly_refresh, fly_toggl
 #[cfg(test)]
 pub(crate) use overflow::{dedup_tray_entries, fly_dimensions};
 pub(crate) use tip_wnd::tip_proc;
-pub(crate) use vol_osd::request_vol_osd;
 use vol_osd::{tip_font, vol_osd_pos};
 #[cfg(test)]
 use vol_osd::{vol_osd_fill_width, vol_osd_glyph};
@@ -125,10 +123,15 @@ pub(super) unsafe fn show_tip(s: String, cx: i32, buttons: bool) -> bool {
 }
 
 pub(super) unsafe fn show_tip_at(s: String, cx: i32, buttons: bool, anchor: Option<tray::hover::Anchor>) -> bool {
-    let osd = anchor.is_none() && VOL_OSD_PENDING.load(Relaxed) && s == vol_tip() && !buttons;
-    if osd {
-        VOL_OSD_PENDING.store(false, Relaxed);
-    }
+    show_content(s, cx, buttons, anchor, false)
+}
+
+pub(crate) unsafe fn show_volume_key(old: (i32,bool)) -> bool {
+    if game_volume::show(old) { return false; }
+    show_content(vol_tip(), 0, false, None, true)
+}
+
+unsafe fn show_content(s: String, cx: i32, buttons: bool, anchor: Option<tray::hover::Anchor>, osd: bool) -> bool {
     let tw = TIPWND.get();
     if tw.is_null() || (anchor.is_none() && tip_suppressed()) || (anchor.is_some() && shot::notice_on()) {
         return false;

@@ -2,11 +2,20 @@
 
 use super::*;
 
-pub(crate) unsafe fn bar_settings() {
+pub(crate) unsafe fn bar_settings() { open_section(None); }
+pub(crate) unsafe fn edit_tiles() { open_section(Some(11)); }
+
+unsafe fn open_section(target: Option<usize>) {
     let w = WIN.get();
     if !w.is_null() && IsWindow(w) != 0 {
         if IsIconic(w) != 0 {
             ShowWindow(w, SW_RESTORE);
+        }
+        if let Some(section) = target {
+            IN_SIDE.set(true);
+            SEARCH_F.set(false);
+            goto(w, section);
+            refresh_page();
         }
         SetForegroundWindow(w);
         return;
@@ -21,7 +30,8 @@ pub(crate) unsafe fn bar_settings() {
     GetMonitorInfoW(crate::barmon::hmon(), &mut mi); // not the hidden bar's own place: that can be on another monitor
     let a = mi.rcWork;
     let (ww, wh) = (sc(840).min(a.right - a.left), sc(600).min(a.bottom - a.top));
-    SEC.set(0); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None); POINTER.set(None);
+    RESET_ARMED.set(false);
+    SEC.set(target.unwrap_or(0)); FOCUS.set(None); IN_SIDE.set(true); SCROLL.set(0); ARMED.set(false); HOVER.set(None); POINTER.set(None);
     let h = CreateWindowExW(0, class.as_ptr(), wide(title()).as_ptr(), WS_OVERLAPPEDWINDOW & !WS_MAXIMIZEBOX, a.left + (a.right - a.left - ww) / 2, a.top + (a.bottom - a.top - wh) / 2, ww, wh, null_mut(), null_mut(), hi, null());
     if h.is_null() {
         return;
@@ -93,11 +103,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     IN_SIDE.set(false);
                     InvalidateRect(h, null(), 0);
                 }
-                Some(Hit::Reset) => {
+                Some(Hit::Reset) if Q.with_borrow(|q| section_reset_visible(SEC.get(), q)) => {
                     // the first click asks (the pill turns red), the second resets this section's settings
                     if RESET_ARMED.replace(false) {
-                        let sec = SEC.get().min(sections().len() - 1);
-                        reset_section(h, sec);
+                        reset_section(h, SEC.get());
                         if IsWindow(h) != 0 {
                             SetWindowTextW(h, wide(title()).as_ptr()); // the language may have changed
                             frame(h);
@@ -107,6 +116,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                         InvalidateRect(h, null(), 0);
                     }
                 }
+                Some(Hit::Reset) => RESET_ARMED.set(false), // stale hit from a previous page
                 Some(Hit::Side(s)) => {
                     RESET_ARMED.set(false);
                     IN_SIDE.set(true);

@@ -166,7 +166,7 @@ pub(super) use defender::{add_exclusion, defender, open_uri, remove_exclusion, r
 pub(super) use ops::run_cli;
 pub(super) use paint::{paint_home, subtitle};
 pub(super) use rows::{on_label, rows};
-pub(super) use status::{edge_smartscreen_on, pua_on};
+pub(super) use status::{edge_smartscreen_on, pua_on, unknown};
 
 #[cfg(test)]
 mod tests {

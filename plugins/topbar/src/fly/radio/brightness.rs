@@ -13,18 +13,67 @@ pub(in crate::fly) fn read_brightness() -> i32 {
     }).unwrap_or(-1)
 }
 
+/// One short-lived writer for an entire drag. The UI never queues more than
+/// one pending level, even while a WMI provider is still applying the last one.
+#[derive(Default)]
+struct Writer {
+    running: bool,
+    next: Option<u8>,
+}
+
+impl Writer {
+    fn request(&mut self, level: i32) -> bool {
+        self.next = Some(level.clamp(1, 100) as u8);
+        !std::mem::replace(&mut self.running, true)
+    }
+}
+
+static WRITER: Mutex<Writer> = Mutex::new(Writer { running: false, next: None });
+static CHANGED: Condvar = Condvar::new();
+
 pub(in crate::fly) fn set_brightness(v: i32) {
-    static WANT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    WANT.store(v.clamp(0, 100), std::sync::atomic::Ordering::SeqCst);
-    crate::shared::spawn(move || {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        let v = WANT.swap(-1, std::sync::atomic::Ordering::SeqCst);
-        if v < 0 { return; } // an earlier writer already took the newest level
-        let b = v as u8;
+    let mut writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    if writer.request(v) {
+        if !crate::shared::spawn(write_levels) {
+            *writer = Writer::default();
+            drop(writer);
+            wake_reads(BRIGHTNESS_CHANGED);
+        }
+    } else {
+        CHANGED.notify_one();
+    }
+}
+
+fn write_levels() {
+    loop {
+        let state = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut writer, _) = CHANGED.wait_timeout_while(state, std::time::Duration::from_millis(180),
+            |w| w.next.is_none()).unwrap_or_else(|e| e.into_inner());
+        let Some(b) = writer.next.take() else {
+            // Release ownership under the same lock as request(), so no final
+            // level can arrive between checking the queue and retirement.
+            writer.running = false;
+            drop(writer);
+            wake_reads(BRIGHTNESS_CHANGED);
+            return;
+        };
+        drop(writer);
         if !winrust_common::brightness::set_panel(b) {
             crate::wmi::set_brightness(b);
         }
-        wake_reads(BRIGHTNESS_CHANGED);
-    });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn backlogged_panel_keeps_the_last_value_and_one_writer() {
+    let mut writer = Writer::default();
+    assert!(writer.request(30));
+    assert_eq!(writer.next.take(), Some(30));
+    assert!(!writer.request(70));
+    assert!(!writer.request(1));
+    assert_eq!(writer.next.take(), Some(1));
+    writer.running = false;
+    assert!(writer.request(0));
+    assert_eq!(writer.next, Some(1));
 }

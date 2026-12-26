@@ -9,15 +9,37 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+thread_local! {
+    static PAUSED_POLL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        // Both views can be minimized mid-transition. Windows may never send
+        // the final paint that normally stops the compositor pacing thread.
+        match msg {
+            WM_DISPLAYCHANGE | WM_DEVICECHANGE | WM_SETTINGCHANGE => frame::forget_rate(),
+            WM_SIZE if wp as u32 == SIZE_MINIMIZED => {
+                frame::set_animating(hwnd, 60, false);
+                if !mini::active() {
+                    KillTimer(hwnd, 2);
+                    PAUSED_POLL.set(true);
+                }
+            }
+            WM_SIZE if PAUSED_POLL.replace(false) && !mini::active() => {
+                // Refresh once after restore. The handler restores its 4 s interval.
+                SetTimer(hwnd, 2, 50, None);
+            }
+            _ => {}
+        }
+        if let Some(r) = mini::message(hwnd, msg, wp, lp) { return r; }
         if let Some(r) = chrome::message(hwnd, msg, wp, lp) {
             return r;
         }
         let r = handle(hwnd, msg, wp, lp);
         // everything but a hover, a scroll or a paint may have changed what the rows show
         let quiet = matches!(msg, WM_PAINT | WM_ERASEBKGND | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_MOUSEWHEEL | WM_SETCURSOR | WM_CTLCOLOREDIT | frame::WM_ANIM_TICK) || (msg == WM_TIMER && wp == 4);
-        if !quiet {
+        if !quiet && !APP.with(|app| app.try_borrow().is_ok_and(|a| a.drag.is_some())) {
             stale();
         }
         r
@@ -28,8 +50,13 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() {
             winrust_common::style::reload(); // the style or UI font changed: repaint in it
+            mini::full_opacity(hwnd);
             frame(hwnd);
             winrust_common::icons::apply(hwnd, 1);
+            if look::colors::sync() {
+                clamp_scroll(hwnd, 0);
+                fx::FX.with_borrow_mut(|f| f.jump());
+            }
             sync_ui_font_row(hwnd);
             return 0;
         }
@@ -150,8 +177,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 0
             }
             frame::WM_ANIM_TICK => {
-                frame::ack_tick();
-                InvalidateRect(hwnd, null(), 0);
+                if frame::ack_tick() { InvalidateRect(hwnd, null(), 0); }
                 0
             }
             WM_TIMER if wp == MSG_TIMER => {
@@ -186,7 +212,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             winrust_common::touch::WM_GESTURE => on_gesture(hwnd, wp, lp),
             WM_TIMER if wp == 2 => on_refresh_timer(hwnd),
-            WM_TIMER => {
+            WM_TIMER if wp == 1 => {
                 // the countdown of an unconfirmed display change: at 0 it goes back by itself
                 if APP.with_borrow_mut(|a| (a.pending > 0).then(|| a.pending -= 1).is_some_and(|_| a.pending == 0)) {
                     finish_confirm(hwnd, false);
@@ -198,13 +224,24 @@ unsafe fn handle(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => on_mousemove(hwnd, lp),
             WM_MOUSELEAVE => {
                 let back = fx::FX.with_borrow_mut(|f| std::mem::take(&mut f.back_hover));
-                let cleared = APP.with_borrow_mut(|a| a.hover.take().is_some() | a.nav_hover.take().is_some());
+                let (cleared, nav) = APP.with_borrow_mut(|a| (a.hover.take().is_some(), a.nav_hover.take().is_some()));
                 if cleared || back {
                     InvalidateRect(hwnd, null(), 0);
+                } else if nav {
+                    let mut rc = RECT::default();
+                    GetClientRect(hwnd, &mut rc);
+                    draw::invalidate_sidebar(hwnd, rc);
                 }
                 0
             }
-            WM_LBUTTONUP => on_lbuttonup(hwnd),
+            WM_LBUTTONUP => {
+                if Drag::move_to(lp as i16 as i32).is_some() { InvalidateRect(hwnd, null(), 0); }
+                on_lbuttonup(hwnd)
+            }
+            WM_CAPTURECHANGED => {
+                if APP.with_borrow_mut(|a| a.drag.take().is_some()) { InvalidateRect(hwnd, null(), 0); }
+                0
+            }
             WM_LBUTTONDOWN => on_lbuttondown(hwnd, lp),
             WM_RBUTTONUP => {
                 wifi_menu(hwnd, (lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);

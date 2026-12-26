@@ -5,22 +5,23 @@
 use super::display;
 use std::sync::{
     Mutex,
-    atomic::{AtomicI32, Ordering::Relaxed},
+    atomic::{AtomicI32, AtomicU32, Ordering::Relaxed},
 };
 use windows_sys::Win32::{Devices::Display::*, Graphics::Gdi::HMONITOR};
 use winrust_common::brightness;
 
+static REV: AtomicU32 = AtomicU32::new(0);
 static LEVEL: AtomicI32 = AtomicI32::new(-1); // percent; -1: this display has no brightness to set
 /// (the writer is running, the level it has to write next)
 static NEXT: Mutex<(bool, Option<(Screen, u8)>)> = Mutex::new((false, None));
 
 #[derive(Clone, Copy)]
-enum Screen {
+pub(crate) enum Screen {
     Panel,
     Monitor(isize),
 }
 
-fn screen() -> Screen {
+pub(crate) fn screen() -> Screen {
     if display::internal() { Screen::Panel } else { Screen::Monitor(display::handle() as isize) }
 }
 
@@ -76,23 +77,22 @@ pub fn level() -> Option<f32> {
 
 /// Reads the level again in a thread; `done` runs only when it changed.
 pub fn refresh(done: impl FnOnce() + Send + 'static) {
+    let rev = REV.load(Relaxed);
     let s = screen();
     std::thread::spawn(move || {
         let v = read(s).map_or(-1, i32::from);
-        // a level being written right now is newer than the one read
-        if !NEXT.lock().is_ok_and(|n| n.0) && LEVEL.swap(v, Relaxed) != v {
-            done();
-        }
+        // A slow DDC/CI read can even finish after the newer write completes.
+        let changed = NEXT.lock().is_ok_and(|n| !n.0 && rev == REV.load(Relaxed) && LEVEL.swap(v, Relaxed) != v);
+        if changed { done(); }
     });
 }
 
-pub fn set(v: f32) {
+pub(crate) fn set(output: Screen, v: f32) {
     let v = (v * 100.0).round().clamp(1.0, 100.0) as u8; // never a black screen
-    if LEVEL.swap(i32::from(v), Relaxed) == i32::from(v) {
-        return;
-    }
     let Ok(mut n) = NEXT.lock() else { return };
-    n.1 = Some((screen(), v));
+    if LEVEL.swap(i32::from(v), Relaxed) == i32::from(v) { return; }
+    REV.fetch_add(1, Relaxed);
+    n.1 = Some((output, v));
     if !std::mem::replace(&mut n.0, true) {
         std::thread::spawn(|| {
             loop {

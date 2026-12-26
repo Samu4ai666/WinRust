@@ -41,11 +41,20 @@ pub(super) fn health_code(provider: u32) -> Option<i32> {
     (result == 0).then_some(h)
 }
 
-pub(super) fn health(provider: u32) -> String {
-    match health_code(provider) {
-        Some(0) => t!("В порядке", "OK", ja: "正常", pt: "OK", zh: "正常", es: "Correcto", de: "In Ordnung", fr: "OK", tr: "Sorun yok", tw: "正常", ko: "정상", uk: "У порядку").into(),
-        Some(_) => t!("Требует внимания", "Needs attention", ja: "要確認", pt: "Requer atenção", zh: "需要注意", es: "Requiere atención", de: "Aufmerksamkeit erforderlich", fr: "Attention requise", tr: "Dikkat gerekiyor", tw: "需要注意", ko: "확인 필요", uk: "Потребує уваги").into(),
-        None => t!("Неизвестно", "Unknown", ja: "不明", pt: "Desconhecido", zh: "未知", es: "Desconocido", de: "Unbekannt", fr: "Inconnu", tr: "Bilinmiyor", tw: "未知", ko: "알 수 없음", uk: "Невідомо").into(),
+pub(crate) fn unknown() -> &'static str {
+    t!("Неизвестно", "Unknown", ja: "不明", pt: "Desconhecido", zh: "未知", es: "Desconocido", de: "Unbekannt", fr: "Inconnu", tr: "Bilinmiyor", tw: "未知", ko: "알 수 없음", uk: "Невідомо")
+}
+
+pub(super) fn health(label: String, provider: u32) -> Row {
+    let (value, tone) = match health_code(provider) {
+        Some(0) => (t!("В порядке", "OK", ja: "正常", pt: "OK", zh: "正常", es: "Correcto", de: "In Ordnung", fr: "OK", tr: "Sorun yok", tw: "正常", ko: "정상", uk: "У порядку"), Tone::Good),
+        Some(_) => (t!("Требует внимания", "Needs attention", ja: "要確認", pt: "Requer atenção", zh: "需要注意", es: "Requiere atención", de: "Aufmerksamkeit erforderlich", fr: "Attention requise", tr: "Dikkat gerekiyor", tw: "需要注意", ko: "확인 필요", uk: "Потребує уваги"), Tone::Todo),
+        None => (unknown(), Tone::Off),
+    };
+    if winrust_common::style::atmos::current().is_some() {
+        Row::State(label, value.into(), tone)
+    } else {
+        Row::Info(label, value.into())
     }
 }
 
@@ -90,14 +99,34 @@ pub(crate) fn cfa_on() -> Option<bool> {
     def_snapshot().filter(|d| d.available).and_then(|d| d.cfa).map(|v| v == 1)
 }
 
-/// Configured Memory integrity state (missing `Enabled` means Off so users can still turn it On).
+// A missing registry value is not proof that Memory integrity is disabled.
+// DeviceGuard may still know the live state, including on default installations.
+fn memory_integrity(enabled: Option<u32>, running: Option<bool>) -> Option<bool> {
+    match enabled {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => running,
+    }
+}
+
 pub(crate) fn hvci_on() -> Option<bool> {
-    let val = Some(sys::dword(HKEY_LOCAL_MACHINE, HVCI_KEY, "Enabled") == Some(1));
+    let val = memory_integrity(sys::dword(HKEY_LOCAL_MACHINE, HVCI_KEY, "Enabled"), HVCI_RUNNING.get().copied().flatten());
     let _ = HVCI_BOOT_FALLBACK.get_or_init(|| val);
     val
 }
 
 pub(super) fn hvci_running() -> Option<bool> {
     HVCI_RUNNING.get().copied().flatten().or_else(|| HVCI_BOOT_FALLBACK.get().copied().flatten())
+}
+
+#[cfg(test)]
+#[test]
+fn memory_integrity_requires_a_real_reading() {
+    assert_eq!(memory_integrity(None, None), None);
+    assert_eq!(memory_integrity(Some(2), None), None);
+    assert_eq!(memory_integrity(None, Some(true)), Some(true));
+    assert_eq!(memory_integrity(None, Some(false)), Some(false));
+    assert_eq!(memory_integrity(Some(0), Some(true)), Some(false));
+    assert_eq!(memory_integrity(Some(1), Some(false)), Some(true));
 }
 

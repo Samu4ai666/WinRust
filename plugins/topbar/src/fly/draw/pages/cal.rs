@@ -7,7 +7,17 @@ pub(in crate::fly::draw) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_sm
     let card = card();
     let over = OVER.get();
     let hot = |a: Act| over == Some(a);
-    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| {
+        if matches!(a,Act::RemAdd|Act::RemDel(_)){
+            glow(dc,rc.top*4096+rc.left+1_000_000,hot(a),rc,from,to,rad);
+        }else{
+            let t=row_hover::level(a,hot(a));
+            if t>0.0 {fill(dc,rc,mix(from,to,t),rad);}
+        }
+    };
+    for (a,rc) in [(Act::CalPrev,rm(CAL_W-84,10,CAL_W-52,42)),(Act::CalNext,rm(CAL_W-48,10,CAL_W-16,42)),(Act::CalToday,rm(16,10,CAL_W-100,42))]{
+        g(a,rc,pal().bg,mix(pal().bg,pal().text,0.08),sc(10));
+    }
         let (y, m) = CAL.get();
         SelectObject(dc, f_title);
         // the month is laid out for CAL_W and zoomed by rm()/mz(): larger in the island's month alone
@@ -56,14 +66,14 @@ pub(in crate::fly::draw) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_sm
             let today = (n.0, n.1, n.2) == (y, m, d);
             let round = sc(mz(18));
             if today {
-                fill(dc, cell, pal().accent, round);
+                fill(dc, cell, mix(pal().accent,pal().text,0.12*row_hover::level(Act::CalDay(d),hot(Act::CalDay(d)))), round);
             } else if picked == (y, m, d) {
-                fill(dc, cell, mix(pal().bg, pal().text, 0.14), round); // the day the reminders below are for
+                fill(dc, cell, mix(pal().bg, pal().text, 0.14+0.07*row_hover::level(Act::CalDay(d),hot(Act::CalDay(d)))), round); // the day the reminders below are for
             } else {
                 g(Act::CalDay(d), cell, pal().bg, mix(pal().bg, pal().text, 0.07), round);
             }
             let off = mark.is_some_and(|x| x.off);
-            let red = mix(BAD, pal().text, 0.2); // a day off, readable on the light and the dark ground
+            let red = mix(crate::paint::atmosphere::signal(BAD), pal().text, 0.2); // a day off, readable on the light and the dark ground
             let ink = if today { pal().bg } else if off { red } else { pal().text };
             if mark.is_some() && !off {
                 // a working day: a short bar above the number
@@ -104,7 +114,7 @@ pub(in crate::fly::draw) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_sm
         let typed = REM_TEXT.with_borrow(|t| t.clone());
         let inner = RECT { left: inp.left + sc(10), right: inp.right - sc(8), ..inp };
         if !ime::paint(dc, &typed, inner) {
-            text(dc, t!("Напр. 15:30 позвонить — Enter", "e.g. 15:30 call mum, then Enter", ja: "例: 15:30 電話 — Enter", pt: "ex.: 15:30 ligar — Enter", zh: "例如 15:30 打电话，回车", es: "p. ej., 15:30 llamar a mamá, luego Enter", tw: "例如：15:30 打電話，按 Enter", uk: "Напр. 15:30 зателефонувати — Enter"), inner, pal().dim, DT_LEFT);
+            text(dc, t!("15:30 Встреча · Enter", "15:30 Meeting · Enter", ja: "15:30 会議 · Enter", pt: "15:30 Reunião · Enter", zh: "15:30 会议 · Enter", cs: "15:30 Schůzka · Enter", es: "15:30 Reunión · Enter", de: "15:30 Termin · Enter", fr: "15:30 Réunion · Entrée", tr: "15:30 Toplantı · Enter", tw: "15:30 會議 · Enter", ko: "15:30 회의 · Enter", uk: "15:30 Зустріч · Enter"), inner, pal().dim, DT_LEFT);
         }
         fill(dc, add, pal().accent, sc(10)); // g() only paints while hovered, so the button itself is drawn first
         g(Act::RemAdd, add, pal().accent, mix(pal().accent, pal().text, 0.25), sc(10));
@@ -149,9 +159,14 @@ pub(in crate::fly::draw) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_sm
                     fill(dc, r(w - 10, y, w - 7, y + thumb), pal().dim, sc(2));
                 }
                 for (n, rect, x) in note_cards(notes, w) {
+                    fill(dc, rect, card, sc(10));
                     g(Act::NoteOpen(n.id), rect, card, mix(card, pal().text, 0.06), sc(10));
                     SelectObject(dc, f_label);
                     let title = RECT { left: sc(24), top: rect.top + sc(6), right: sc(w - 56), bottom: rect.top + sc(24) };
+                    if let Some(t) = i18n::style::atmos::current() {
+                        let tab = RECT { left: rect.left + sc(2), right: rect.left + sc(5), top: title.top, bottom: title.bottom };
+                        fill(dc, tab, t.pal.accent, sc(2));
+                    }
                     text(dc, &n.app, title, pal().text, DT_LEFT);
                     SelectObject(dc, f_small);
                     let area = RECT { left: title.left, top: rect.top + sc(26), right: title.right, bottom: rect.bottom - sc(6) };
@@ -171,7 +186,7 @@ pub(in crate::fly::draw) unsafe fn paint_cal(dc: HDC, w: i32, f_txt: HFONT, f_sm
                     } else {
                         text(dc, &n.text, area, pal().dim, DT_LEFT);
                     }
-                    g(Act::Note(n.id), x, card, mix(card, pal().text, 0.12), sc(14));
+                    g(Act::NoteOpen(n.id), x, pal().bg, mix(card, pal().text, 0.13), sc(14));
                     SelectObject(dc, f_gs);
                     text(dc, "\u{E711}", x, pal().dim, DT_CENTER);
                 }

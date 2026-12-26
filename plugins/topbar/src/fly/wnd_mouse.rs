@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind, x: i32, y: i32) -> LRESULT {
+    if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONUP | WM_GESTURE) { wheel::cancel(); }
     match msg {
         WM_MOUSEMOVE => {
             handle_group_rename_move(hw, wp, x);
@@ -35,27 +36,25 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                 }
             }
             if DRAG.get() != 0 {
-                let want = if DRAG.get() == 1 { Act::VolSlide } else { Act::BrightSlide };
-                let changed = rects(k).into_iter().find(|(_, a)| *a == want).is_some_and(|(rc, a)| slide(a, x, rc));
-                if changed {
+                slider_drag::motion(hw, x);
+            } else if !PIN_DRAG.get().is_some_and(|d| d.active) {
+                if k == Kind::Cal || (k == Kind::Start && !crate::mac() && style() != i18n::style::Style::Win7) {
+                    row_hover::track(hw);
+                    if !wheel::active() { row_hover::motion(hw, x, y); }
+                    return 0;
+                }
+                row_hover::track(hw);
+                let o = hover_at(k, x, y);
+                if OVER.replace(o) != o {
                     InvalidateRect(hw, null(), 0);
-                }
-            } else if !PIN_DRAG.get().is_some_and(|d| d.active) && (k == Kind::Cal || now_ms().saturating_sub(T0.get()) >= 220) {
-                if k == Kind::Cal {
-                    let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hw, dwHoverTime: 0 };
-                    TrackMouseEvent(&mut track);
-                }
-                let o = act_at(k, x, y).map(|a| a.1);
-                let old = OVER.replace(o);
-                if old != o {
-                    hover_changed(hw, k, old, o);
                 }
             }
         }
-        WM_MOUSELEAVE if k == Kind::Cal => {
-            if OVER.take().is_some() { InvalidateRect(hw, null(), 0); }
-        }
+        WM_MOUSELEAVE => row_hover::leave(hw),
         WM_LBUTTONDOWN => {
+            if k==Kind::Start && !crate::mac() && !asks_power() && keynav::get()!=keynav::Focus::Search{
+                keynav::set(keynav::Focus::Search);InvalidateRect(hw,null(),0);
+            }
             let hit = act_at(k, x, y);
             if k == Kind::Cal && hit.is_none() && quick_time::dismiss() {
                 InvalidateRect(hw, null(), 0);
@@ -165,22 +164,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     InvalidateRect(hw, null(), 0);
                 }
             }
-            let d = DRAG.replace(0);
-            if d != 0 {
-                ReleaseCapture();
-                if d == 2 {
-                    set_brightness(BRIGHT.get());
-                } else if d == 1 {
-                    read_volume();
-                }
-                // the volume slider let go: a short sound at the new level, so it can be heard (the Default Beep of the
-                // sound scheme, at the system sounds level; none when muted or at 0, or with the "No Sounds" scheme)
-                if d == 1 && VOL.get().0 > 0 && !VOL.get().1 {
-                    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
-                    let name: Vec<u16> = ".Default\0".encode_utf16().collect();
-                    let _ = PlaySoundW(windows::core::PCWSTR(name.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM);
-                }
-            }
+            slider_drag::finish(hw, x);
         }
         WM_MOUSEWHEEL => {
             if k == Kind::Cal {
@@ -203,10 +187,7 @@ pub(super) unsafe fn on_mouse(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kin
                     }
                 } else {
                     let max_y = max_scroll_y(start_layout(size(Kind::Start).0).content_h);
-                    let cur = SCROLL_Y.get();
-                    SCROLL_Y.set(if up { (cur - WHEEL_STEP).max(0) } else { (cur + WHEEL_STEP).min(max_y) });
-                    clear_tile_glide();
-                    InvalidateRect(hw, null(), 0);
+                    wheel::request(hw, (wp >> 16) as i16 as i32, max_y);
                 }
             }
         }

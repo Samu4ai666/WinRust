@@ -10,9 +10,15 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
         let cw = view.right;
         let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
         let rd = |v: i32| if t.square { 0 } else { p(v) };
+        let atmo = winrust_common::style::atmos::current();
+        let good = atmo.map_or(winrust_common::style::GOOD, |p| p.good);
+        let warn = atmo.map_or(winrust_common::style::WARN, |p| p.warn);
+        let bad = atmo.map_or(winrust_common::style::BAD, |p| p.bad);
+        let on_accent = if atmo.is_some() { t.bg } else { rgb(255, 255, 255) };
         let body = a.fonts[0];
         let small = a.fonts[3];
         // a switch at the right end of `inner`: None is drawn disabled
+        let switch_text = |r: RECT| if atmo.is_some() { RECT { right: r.right - p(54), ..r } } else { r };
         let switch = |i: usize, inner: RECT, r: RECT, on: Option<bool>| {
             let at = fx::FX.with_borrow_mut(|f| f.knob(i, on == Some(true))); // the knob glides
             glass::with_canvas(mem, |g| glass::switch(g, inner.right, (r.top + r.bottom) / 2, on.map(|_| at), &t, a.dpi, false));
@@ -69,12 +75,12 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                     switch(i, inner, r, Some(*on));
                 }
                 Row::Toggle { label, key, name, on_when, default } => {
-                    ink.body(14.5, label, inner, t.fg, DT_LEFT);
+                    ink.body(14.5, label, switch_text(inner), t.fg, DT_LEFT);
                     switch(i, inner, r, value_switch(i, || Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default))));
                 }
                 Row::Switch(label, value, _) => {
                     let v = value_switch(i, value);
-                    ink.body(14.5, label, inner, if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
+                    ink.body(14.5, label, switch_text(inner), if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
                     switch(i, inner, r, v);
                 }
                 Row::Info(label, value) => {
@@ -86,7 +92,7 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                 Row::State(label, value, tone) => {
                     let (color, check) = match tone {
                         Tone::Good => (sidebar::good(&t), true),
-                        Tone::Todo => (t.accent, false),
+                        Tone::Todo => (atmo.map_or(t.accent, |p| p.warn), false),
                         Tone::Off => (t.dim, false),
                     };
                     let lw = text_width(mem, body, label).min((inner.right - inner.left) / 2);
@@ -110,15 +116,18 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                     });
                 }
                 Row::Cycle(label, value, op) => {
-                    ink.body(14.5, label, inner, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT);
                     let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
                     let vr = RECT { right: inner.right - if chev { p(22) } else { 0 }, ..inner };
-                    let open = a.pick.as_ref().is_some_and(|pk| pk.row == i);
+                    let gallery = matches!(op, Op::Gallery);
+                    let open = if gallery { matches!(pg.rows.get(i + 1), Some(Row::Styles(0))) }
+                        else { a.pick.as_ref().is_some_and(|pk| pk.row == i) };
                     let value = value_text(i, *value);
-                    let list = listed(*op);
+                    let list = gallery || listed(*op);
+                    let w = if list || atmo.is_some() { (text_width(mem, body, &value) + p(42)).min((inner.right - inner.left) * 3 / 5) } else { 0 };
+                    let label_r = if atmo.is_some() { RECT { right: inner.right - w - p(8), ..inner } } else { inner };
+                    ink.body(14.5, label, label_r, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT);
                     if list {
                         // a value picked from a list sits in a field
-                        let w = (text_width(mem, body, &value) + p(42)).min((inner.right - inner.left) * 3 / 5);
                         let f = RECT { left: inner.right - w, right: inner.right + p(6), top: r.top + p(10), bottom: r.bottom - p(10) };
                         glass::with_canvas(mem, |g| glass::field(g, f, &t, rd(16), if open { 1.0 } else { 0.0 }));
                     }
@@ -146,8 +155,8 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                     let (dx, cy) = (sr.right - sw - p(8) - dot, (r.top + r.bottom) / 2);
                     let dc = match (ad.up, ad.internet) {
                         (false, _) => t.off,
-                        (_, Some(true)) => winrust_common::style::GOOD,
-                        (_, Some(false)) => winrust_common::style::WARN,
+                        (_, Some(true)) => good,
+                        (_, Some(false)) => warn,
                         _ => t.accent,
                     };
                     shape(mem, RECT { left: dx, top: cy - dot / 2, right: dx + dot, bottom: cy - dot / 2 + dot }, dc, rd(dot));
@@ -197,13 +206,13 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                     } else {
                     let armed = a.armed.as_deref() == Some(label.as_str());
                     let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
-                    ink.body(14.5, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+                    ink.body(14.5, label, RECT { right: inner.left + lw, ..inner }, if armed { bad } else { t.fg }, DT_LEFT);
                     let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击", es: "Haz clic de nuevo", de: "Erneut klicken", fr: "Cliquez à nouveau", tr: "Tekrar tıkla", tw: "再按一下", uk: "Натисніть ще раз").to_string() } else { value.clone() };
                     let default = match cmd {
                         Cmd::DefaultApps(_, done) => Some(*done),
                         _ => None,
                     };
-                    let color = if armed { winrust_common::style::BAD } else if default == Some(true) { winrust_common::style::GOOD } else if default == Some(false) || matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線", uk: "Підключено") { t.accent } else { t.dim };
+                    let color = if armed { bad } else if default == Some(true) { good } else if default == Some(false) || matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接", es: "Conectado", de: "Verbunden", fr: "Connecté", tr: "Bağlı", tw: "已連線", uk: "Підключено") { t.accent } else { t.dim };
                     ink.body(14.5, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, color, DT_RIGHT);
                     // a finished default shows a check; a row that still needs setup keeps the arrow
                     let (glyph, icon_ink) = match default {
@@ -264,9 +273,9 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                         let dragging = a.arr.as_ref().is_some_and(|d| d.idx == j);
                         shape(mem, mr, if j == sel { t.accent } else { t.off }, rd(6));
                         shape(mem, inset(mr, p(2)), if j == sel { mix(t.accent, t.bg, if dragging { 0.0 } else { 0.25 }) } else { mix(t.card, t.fg, 0.1) }, rd(5));
-                        ink.bold(25.0, &(j + 1).to_string(), mr, if j == sel { rgb(255, 255, 255) } else { t.fg }, DT_CENTER);
+                        ink.bold(25.0, &(j + 1).to_string(), mr, if j == sel { on_accent } else { t.fg }, DT_CENTER);
                         if m.primary {
-                            shape(mem, RECT { left: x0 + (x1 - x0) / 2 - p(14), top: y1 - p(10), right: x0 + (x1 - x0) / 2 + p(14), bottom: y1 - p(6) }, if j == sel { rgb(255, 255, 255) } else { t.dim }, rd(4));
+                            shape(mem, RECT { left: x0 + (x1 - x0) / 2 - p(14), top: y1 - p(10), right: x0 + (x1 - x0) / 2 + p(14), bottom: y1 - p(6) }, if j == sel { on_accent } else { t.dim }, rd(4));
                         }
                     }
                     ink.clip = whole;
@@ -275,10 +284,10 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                 Row::Slider(label, dial) => {
                     let (l, rt) = track(cw, a.dpi);
                     ink.body(14.5, label, RECT { right: l - p(64), ..inner }, t.fg, DT_LEFT);
-                    let v = match value(i, || Value::Level(dial.level())) {
+                    let v = Drag::preview(a, *dial).or_else(|| match value(i, || Value::Level(dial.level())) {
                         Value::Level(v) => v,
                         _ => None,
-                    };
+                    });
                     let colors = if matches!(dial, Dial::Bright) { glass::blue(&t) } else { glass::sound(&t) };
                     glass::with_canvas(mem, |g| glass::slider(g, l, rt, (r.top + r.bottom) / 2, v, colors, &t, a.dpi));
                     ink.body(14.5, &percent_text(v), RECT { left: l - p(64), right: l - p(16), ..inner }, t.dim, DT_RIGHT);

@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind) -> LRESULT {
+    if k == Kind::Start { wheel::cancel(); }
     match msg {
         WM_KEYDOWN if wp as u16 == VK_ESCAPE => {
             if k == Kind::Cal && quick_time::dismiss() {
@@ -14,6 +15,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             } else if k == Kind::Start && POWER_MENU.get() {
                 POWER_MENU.set(false); // Esc closes the power menu first
             } else if k == Kind::Start && asks_power() {
+                keynav::set(keynav::Focus::Search);
                 CONFIRM.set(-1); // ...then cancels the power question
                 OVER.set(None);
             } else if CTX.with_borrow(|c| c.is_some()) {
@@ -21,6 +23,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
             } else if PASS.with_borrow(|p| p.is_some()) {
                 PASS.set(None);
             } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
+                keynav::set(keynav::Focus::Search);
                 QUERY.set(String::new()); // Esc clears the search first, the next one closes
                 ime::reset_query_caret();
                 QUERY_GEN.set(QUERY_GEN.get().wrapping_add(1));
@@ -45,6 +48,8 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                 InvalidateRect(hw, null(), 0);
             }
         }
+        WM_KEYDOWN if k==Kind::Start && !crate::mac() && OPEN_PIN_GROUP.get().is_none()
+            && !ime::composing() && keynav::key(hw,wp as u16) => {return 0;}
         WM_KEYDOWN if k == Kind::Start && OPEN_PIN_GROUP.get().is_none() && QUERY.with_borrow(|q| !q.is_empty())
             && matches!(wp as u16, VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_DELETE) => {
             if ime::composing() {
@@ -83,6 +88,7 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
         }
         WM_CHAR => {
             let c = wp as u32;
+            if k==Kind::Start && !crate::mac() && c==9{return 0;}
             if c == 27 {
                 return 0; // handled in WM_KEYDOWN(VK_ESCAPE)
             } else if k == Kind::Cal && !CAL_MINI.get() {
@@ -136,6 +142,12 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                             return 0;
                         }
                     } else if !crate::mac() {
+                        if asks_power() && keynav::action().is_none(){keynav::set(keynav::Focus::Cancel);}
+                        if let Some(act)=keynav::action(){
+                            if lp & (1isize<<30)==0 {run_act(act,zeroed(),0);InvalidateRect(hw,null(),0);}
+                            return 0;
+                        }
+                        if !keynav::selected(){return 0}
                         if activate_start_sel(size(Kind::Start).0) {
                             close();
                             return 0;
@@ -162,11 +174,13 @@ pub(super) unsafe fn on_key(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM, k: Kind)
                     if ime::query_char(c) {
                         CHOSEN.set(false);
                         query_changed(hw);
+                    } else if matches!(c, 8 | 127) {
+                        return 0;
                     }
                 }
             }
             InvalidateRect(hw, null(), 0);
-            repaint_bar();
+            if k != Kind::Start { repaint_bar(); }
         }
         _ => return DefWindowProcW(hw, msg, wp, lp),
     }

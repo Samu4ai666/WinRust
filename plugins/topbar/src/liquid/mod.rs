@@ -55,4 +55,4 @@ pub(crate) use capture::{aside, forget, home, note, refresh};
 pub(crate) use gpu::{ready, stop, warm};
 pub(crate) use strip::repaint_strip;
 pub(crate) use surface::{base, finish, present};
-pub(crate) use tilt_fill::{Span, adopt, fill, frame, release, tilt};
+pub(crate) use tilt_fill::{Frame, Span, adopt, fill, frame, release, tilt};

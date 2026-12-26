@@ -190,6 +190,13 @@ pub(in crate::fly) fn start_layout(w: i32) -> StartLayout {
 }
 
 pub(in crate::fly) fn start_node_rect(left: i32, top: i32, right: i32, bottom: i32, scroll_y: i32) -> RECT {
+    if let Some(shift) = wheel::pixel_shift(scroll_y) {
+        let y = list_y();
+        let mut rc = r(left, top + y, right, bottom + y);
+        rc.top -= shift;
+        rc.bottom -= shift;
+        return rc;
+    }
     let dy = list_y() - scroll_y;
     r(left, top + dy, right, bottom + dy)
 }

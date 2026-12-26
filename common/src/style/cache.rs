@@ -1,10 +1,13 @@
 //! Cached readers/writers backed by %ProgramData%\WinRust files; a change is seen within a second (`stale`).
-use super::{data_dir, data_file, storage::{read_file_in, write_file_in}};
+use super::{data_dir, data_file, storage::{read_file, write_file_in}};
 use std::{
     io,
     path::Path,
     sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
 };
+
+#[cfg(test)]
+use super::storage::read_file_in;
 
 pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -73,20 +76,26 @@ pub(super) struct Flag {
     at: AtomicU64,
 }
 
+// Resolve the ProgramData directory only on refresh. Constructing it before the
+// freshness check calls SHGetKnownFolderPath even for every cache hit in paint.
 impl Flag {
     pub(super) const fn new(file: &'static str) -> Flag {
         Flag { file, val: AtomicU8::new(u8::MAX), at: AtomicU64::new(0) }
     }
-    pub(super) fn get_in(&self, dir: Option<&Path>, default: impl FnOnce() -> bool) -> bool {
+    fn get_with(&self, load: impl FnOnce(&str) -> Option<String>, default: impl FnOnce() -> bool) -> bool {
         if self.val.load(Relaxed) == u8::MAX || stale(self.at.load(Relaxed)) {
-            let on = read_file_in(dir, self.file).map_or_else(default, |s| s.trim() == "1");
+            let on = load(self.file).map_or_else(default, |s| s.trim() == "1");
             self.val.store(on as u8, Relaxed);
             self.at.store(now_ms().max(1), Relaxed);
         }
         self.val.load(Relaxed) == 1
     }
+    #[cfg(test)]
+    pub(super) fn get_in(&self, dir: Option<&Path>, default: impl FnOnce() -> bool) -> bool {
+        self.get_with(|file| read_file_in(dir, file), default)
+    }
     pub(super) fn get(&self, default: impl FnOnce() -> bool) -> bool {
-        self.get_in(data_dir().as_deref(), default)
+        self.get_with(read_file, default)
     }
     pub(super) fn set_in(&self, dir: Option<&Path>, on: bool) -> io::Result<()> {
         write_file_in(dir, self.file, if on { "1" } else { "0" })?;
@@ -121,15 +130,19 @@ impl CachedU8 {
     pub(super) const fn new(file: &'static str, init: u8) -> CachedU8 {
         CachedU8 { file, val: AtomicU8::new(init), at: AtomicU64::new(0) }
     }
-    pub(super) fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
+    fn get_with(&self, load: impl FnOnce(&str) -> Option<String>, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
         if stale(self.at.load(Relaxed)) {
-            self.val.store(parse(read_file_in(dir, self.file)), Relaxed);
+            self.val.store(parse(load(self.file)), Relaxed);
             self.at.store(now_ms().max(1), Relaxed);
         }
         self.val.load(Relaxed)
     }
+    #[cfg(test)]
+    pub(super) fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
+        self.get_with(|file| read_file_in(dir, file), parse)
+    }
     pub(super) fn get(&self, parse: impl FnOnce(Option<String>) -> u8) -> u8 {
-        self.get_in(data_dir().as_deref(), parse)
+        self.get_with(read_file, parse)
     }
     pub(super) fn set_in(&self, dir: Option<&Path>, val: u8, text: &str) -> io::Result<()> {
         write_file_in(dir, self.file, text)?;
@@ -156,16 +169,20 @@ impl<T: Clone> Cached<T> {
     pub(super) const fn new(file: &'static str, init: T) -> Cached<T> {
         Cached { file, val: std::sync::Mutex::new(init), at: AtomicU64::new(0) }
     }
-    pub(super) fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<&str>) -> T) -> T {
+    fn get_with(&self, load: impl FnOnce(&str) -> Option<String>, parse: impl FnOnce(Option<&str>) -> T) -> T {
         let mut slot = self.val.lock().unwrap_or_else(|e| e.into_inner());
         if stale(self.at.load(Relaxed)) {
-            *slot = parse(read_file_in(dir, self.file).as_deref());
+            *slot = parse(load(self.file).as_deref());
             self.at.store(now_ms().max(1), Relaxed);
         }
         slot.clone()
     }
+    #[cfg(test)]
+    pub(super) fn get_in(&self, dir: Option<&Path>, parse: impl FnOnce(Option<&str>) -> T) -> T {
+        self.get_with(|file| read_file_in(dir, file), parse)
+    }
     pub(super) fn get(&self, parse: impl FnOnce(Option<&str>) -> T) -> T {
-        self.get_in(data_dir().as_deref(), parse)
+        self.get_with(read_file, parse)
     }
     pub(super) fn store(&self, val: T) {
         *self.val.lock().unwrap_or_else(|e| e.into_inner()) = val;
@@ -176,3 +193,19 @@ impl<T: Clone> Cached<T> {
     }
 }
 
+
+#[test]
+fn fresh_getters_skip_path_resolution_and_parsing() {
+    fn unexpected(_: &str) -> Option<String> { panic!("warm setting read the filesystem") }
+    let flag = Flag::new("unused");
+    let num = CachedU8::new("unused", 0);
+    let value = Cached::new("unused", 0);
+    assert!(flag.get_with(|_| Some("1".into()), || false));
+    assert_eq!(num.get_with(|_| None, |_| 45), 45);
+    assert_eq!(value.get_with(|_| None, |_| 300), 300);
+    assert!(flag.get_with(unexpected, || unreachable!()));
+    assert_eq!(num.get_with(unexpected, |_| unreachable!()), 45);
+    assert_eq!(value.get_with(unexpected, |_| unreachable!()), 300);
+    value.invalidate();
+    assert_eq!(value.get_with(|_| Some("90".into()), |v| v.unwrap().parse().unwrap()), 90);
+}

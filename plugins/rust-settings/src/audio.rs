@@ -1,6 +1,8 @@
 //! Sound (Core Audio): volume and mute of the default playback device or microphone, the list of devices with choosing the
-//! default one, and the volume of every app that plays sound. Every call asks for the default device again, so a device change
-//! in Windows is followed. All calls come from the UI thread, which initializes COM in `init`.
+//! default one, and the volume of every app that plays sound. Reads ask for the default device again, so a device change
+//! in Windows is followed. Slider writes run on their own COM apartment.
+mod writer;
+pub use writer::set_volume;
 use std::ptr::null;
 pub use winrust_common::audio::{default_name, devices, set_default};
 use winrust_common::audio::default_device;
@@ -90,24 +92,11 @@ fn app_volumes(pid: u32) -> Vec<ISimpleAudioVolume> {
 
 /// 0.0..=1.0; None when there is no such device (or app).
 pub fn volume(src: Src) -> Option<f32> {
+    if let Some(v) = writer::pending(src) { return Some(v); }
     unsafe {
         match src {
             Src::Out | Src::Mic => endpoint(src == Src::Mic)?.GetMasterVolumeLevelScalar().ok(),
             Src::App(pid) => app_volumes(pid).first()?.GetMasterVolume().ok(),
-        }
-    }
-}
-
-pub fn set_volume(src: Src, v: f32) {
-    let v = v.clamp(0.0, 1.0);
-    unsafe {
-        match src {
-            Src::Out | Src::Mic => {
-                if let Some(e) = endpoint(src == Src::Mic) {
-                    let _ = e.SetMasterVolumeLevelScalar(v, null());
-                }
-            }
-            Src::App(pid) => app_volumes(pid).iter().for_each(|a| drop(a.SetMasterVolume(v, null()))),
         }
     }
 }

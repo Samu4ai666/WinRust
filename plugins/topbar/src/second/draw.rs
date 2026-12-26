@@ -35,7 +35,11 @@ pub(super) unsafe fn paint(hwnd: HWND) {
     if crate::win7() {
         crate::paint::aero_layer(dc, cr); // the same aero pane as the main bar's, hairline included
     } else {
-        fill(dc, cr, p.bg, 0);
+        if i18n::style::atmos::current().is_some() {
+            i18n::style::atmos::fill(dc, 0, 0, cr.right, cr.bottom, p.bg);
+        } else {
+            fill(dc, cr, p.bg, 0);
+        }
         let edge = if at_top() { cr.bottom - 1 } else { 0 };
         fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, p.line, 0);
     }

@@ -3,9 +3,6 @@ use super::*;
 use super::WM_MOUSELEAVE;
 use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 
-/// The list row under the pointer (-1: none), kept by the list's subclass.
-pub fn row_hot() -> isize { ROWHOT.get() }
-
 /// Repaints one row (hover moved on or off it).
 pub(crate) unsafe fn redraw_row(list: HWND, i: isize) {
     if i < 0 { return; }
@@ -20,6 +17,12 @@ pub(crate) unsafe fn redraw_row(list: HWND, i: isize) {
 /// Column header, drawn by hand: bar colour, white / dim title, a sort arrow on the sorted column. The header reports its
 /// custom draw to its parent, the list, so the hook sits on the list.
 pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if m == WM_TIMER && wp == trail::TIMER { trail::tick(h); return 0; }
+    if matches!(m, WM_NCDESTROY | LVM_SETVIEW | LVM_DELETEALLITEMS | LVM_SETITEMCOUNT) {
+        trail::reset(h, m != WM_NCDESTROY);
+    } else if matches!(m, WM_MOUSEWHEEL | WM_VSCROLL | WM_HSCROLL | LVM_SCROLL) {
+        trail::reset(h, true);
+    }
     if m == WM_PAINT && viewmode::small() { crate::listing::small_columns(h); } // a new size reset them some messages ago
     if matches!(m, LVM_SETITEMCOUNT | WM_NCHITTEST) && ST.with(|c| c.try_borrow().is_ok_and(|s| s.main_list == h || s.glist == h)) {
         if m == LVM_SETITEMCOUNT && marquee_active(h) { finish_margin_drag(h, true, None); }
@@ -105,12 +108,8 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
             GetClientRect(h, &mut cr);
             if !point_on_row(h, cr, pt) { i = -1; } // the space around the cards is margin, not a row
         }
-        let old = ROWHOT.replace(i);
-        let mut moved = old != i;
-        if moved {
-            redraw_row(h, old);
-            redraw_row(h, i);
-        }
+        let drag = wp & 3 != 0; // MK_LBUTTON | MK_RBUTTON
+        let mut moved = trail::change(h, i, Some(pt), drag);
         // date heading under the pointer in the grouped icon view (same soft highlight as the details headings)
         let hb = if ST.with(|c| c.try_borrow().is_ok_and(|st| st.grouped_icons && st.glist == h)) { heading_at(h, mx, my).map_or(-1, |b| b as isize) } else { -1 };
         if HDRHOT.replace(hb) != hb {
@@ -122,7 +121,7 @@ pub(crate) unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: L
             TrackMouseEvent(&mut tme);
         }
     } else if m == WM_MOUSELEAVE {
-        redraw_row(h, ROWHOT.replace(-1));
+        trail::change(h, -1, None, false);
         if HDRHOT.replace(-1) != -1 { InvalidateRect(h, ptr::null(), 0); }
     } else if m == WM_SETFOCUS || m == WM_KILLFOCUS {
         InvalidateRect(h, ptr::null(), 0); // the selection is accent-coloured only while the list has the focus

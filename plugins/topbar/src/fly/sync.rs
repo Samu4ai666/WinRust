@@ -41,7 +41,9 @@ pub(super) unsafe fn deliver_reads(hw: HWND, k: Kind) {
     let bt_snap = BT_READ.with_borrow_mut(|slot| slot.take(generation));
     let mut redraw = false;
     if k == Kind::Quick {
-        if let Some(s) = quick {
+        // The slow timer already repaints battery/media. Avoid a second
+        // resize and complete paint when its async snapshot is unchanged.
+        if let Some(s) = quick.filter(|s| *s != QUICK_CACHE.get()) {
             QUICK_CACHE.set(s);
             redraw = true;
         }

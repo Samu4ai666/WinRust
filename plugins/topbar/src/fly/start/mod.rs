@@ -61,7 +61,7 @@ fn pinyin_keys(name: &str) -> Vec<(String, String)> {
 impl AppEntry {
     pub(super) fn new(name: String, path: Vec<u16>, loose: bool) -> Self {
         let lower = name.to_lowercase();
-        let initials: String = lower.split(|c: char| !c.is_alphanumeric()).filter_map(|w| w.chars().next()).collect();
+        let initials = winrust_common::apps::initials(&lower);
         let pinyin = pinyin_keys(&name);
         let path_str = wstr(&path);
         let path_folded = if path_str.is_ascii() { None } else { Some(path_str.to_lowercase()) };
@@ -141,8 +141,6 @@ pub(in crate::fly) use favorites::{FAV_H, FAV_N, FAV_ROW, fav_on, favorites, fav
 pub(in crate::fly) use filter::{EnterHover, EnterTarget, arrow_row, clear_windows_recent, enter_choice, filtered, note_windows_recent_launch};
 pub(in crate::fly) use layout::{FOLDER_HALF_ICON, LINK_H, LINK_PAD, SIDE_W, Seg, app_rect, cap_h, fav_h, fav_y, foot, grid, is_open_folder_child, link_go, links, links_on, list_y, scroll_max, show_start_search, start_h, start_rows, start_step, start_top, start_w, store_on, win7_links};
 pub(in crate::fly) use pins_io::{find_loose_exes, on_files, pinned_load, save_pins};
-#[cfg(test)]
-pub(in crate::fly) use pins_io::score;
 #[cfg(test)]
 pub(in crate::fly) use catalog::{Shown, apps_folder_target, group_of, grouped, shown_like_windows};
 #[cfg(test)]
