@@ -1,6 +1,8 @@
 //! Original 32-unit folder and volume marks shared with the Open dialog.
 //! Premultiplied BGRA, including a transparent margin and antialiased contours.
 #![allow(unsafe_op_in_unsafe_fn)]
+mod icon;
+pub(crate) use icon::summary_icon;
 use std::{cell::RefCell, ptr::null_mut};
 use windows_sys::Win32::Graphics::Gdi::*;
 use winrust_common::style::{atmos, mix};
