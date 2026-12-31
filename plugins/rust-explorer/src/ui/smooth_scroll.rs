@@ -90,6 +90,8 @@ const TRAVEL_SECONDS: f64 = 0.130;
 struct Motion {
     layout:Layout,
     start:i64,
+    tangent:f64,
+    speed:f64,
     pos:i64,
     target:i64,
     native:i64,
@@ -99,7 +101,7 @@ struct Motion {
 
 impl Motion {
     fn new(layout:Layout, pos:i64, now:Instant) -> Self {
-        Self {layout,start:pos,pos,target:pos,native:pos,began:now,remainder:0}
+        Self {layout,start:pos,tangent:0.,speed:0.,pos,target:pos,native:pos,began:now,remainder:0}
     }
 
     fn advance(&mut self, delta:i32, lines:u32, now:Instant) {
@@ -110,6 +112,12 @@ impl Motion {
         let base=if (self.target-self.pos)*steps<0 {self.pos} else {self.target};
         let goal=self.layout.destination(base,steps);
         if goal!=self.target {
+            // Carry the last visible velocity through a burst. Limit the
+            // Hermite tangent to keep the curve monotone, even at either end.
+            let distance=(goal-self.pos) as f64;
+            self.tangent=if distance*self.speed>0. {
+                distance.signum()*self.speed.abs().min(3.*distance.abs())
+            } else { 0. };
             self.start=self.pos;
             self.began=now;
             self.target=goal;
@@ -120,7 +128,12 @@ impl Motion {
         // Only smooth the short path to the system wheel target. No extra
         // acceleration or momentum when a second notch arrives.
         let t=(now.saturating_duration_since(self.began).as_secs_f64()/TRAVEL_SECONDS).min(1.);
-        let remaining=(1.-t).powi(2);
+        let remaining=if self.layout.view==LV_VIEW_DETAILS {
+            let d=(self.target-self.start) as f64;
+            let u=1.-t;
+            self.speed=u*(6.*t*d+(1.-3.*t)*self.tangent);
+            if d==0. {0.} else {u*u*(1.+2.*t-t*self.tangent/d)}
+        } else { (1.-t).powi(2) };
         self.pos=self.target-((self.target-self.start) as f64*remaining).round() as i64;
         let unit=self.layout.unit();
         self.native=((self.pos+unit/2)/unit)*unit;
@@ -176,7 +189,7 @@ pub(crate) fn cancel_all() {
 pub(super) fn preview(h:HWND,view:u32) -> Option<(i64,i32)> {
     SCROLLS.with_borrow(|m| {
         let s=m.get(&(h as isize))?;
-        (s.layout.view==view && s.pos!=s.native).then_some((s.pos,(s.pos-s.native) as i32))
+        (s.layout.view==view && (s.pos!=s.native || (view==LV_VIEW_DETAILS && s.pos!=s.target))).then_some((s.pos,(s.pos-s.native) as i32))
     })
 }
 
@@ -270,6 +283,26 @@ mod tests {
                 assert_eq!((m.pos,m.native),(goal,goal));
             }
         }
+    }
+
+    #[test]
+    fn details_wheel_bursts_keep_velocity_and_stop_without_overshoot() {
+        let start=Instant::now();
+        let at=|ms| start+Duration::from_millis(ms);
+        let mut m=Motion::new(layout(LV_VIEW_DETAILS,61),0,start);
+        m.advance(-120,3,start);
+        m.sample(at(8));
+        assert!(m.pos>0 && m.pos<5);
+        m.sample(at(55));
+        let speed=m.speed;
+        m.advance(-120,3,at(55));
+        assert_eq!(m.tangent,speed);
+        for i in 56..=185 {
+            let prev=m.pos;
+            m.sample(at(i));
+            assert!((prev..=366).contains(&m.pos));
+        }
+        assert_eq!((m.pos,m.speed),(366,0.));
     }
 
     #[test]
