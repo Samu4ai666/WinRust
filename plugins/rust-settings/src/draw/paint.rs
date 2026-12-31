@@ -67,6 +67,7 @@ unsafe fn paint_sidebar(hwnd: HWND, dc: HDC, rc: RECT, update: RECT) -> bool {
         if old.is_null() { DeleteDC(mem); return false; }
         // Restrict both the cached backdrop copy and DirectWrite's BindDC.
         let clipped = IntersectClipRect(mem, 0, 0, update.right, update.bottom) > 1;
+        let mut overlay = None;
         if clipped {
             let t = theme();
             glass::backdrop(mem, rc.right, rc.bottom, &t, dpi);
@@ -76,9 +77,11 @@ unsafe fn paint_sidebar(hwnd: HWND, dc: HDC, rc: RECT, update: RECT) -> bool {
                 sidebar::paint(mem, a, &t, rc.bottom, searching, &mut ink);
                 ink.flush(mem, update, a);
             });
+            overlay = mini::hold::overlay(mem);
         }
-        let copied = clipped && mini::hold::present(dc,mem,RECT {left:0,top:0,..update});
+        let copied = clipped && BitBlt(dc, 0, 0, update.right, update.bottom, mem, 0, 0, SRCCOPY) != 0;
         SelectObject(mem, old);
+        drop(overlay);
         DeleteDC(mem);
         copied
     }
@@ -242,9 +245,11 @@ unsafe fn render(hwnd: HWND, dc: HDC, rc: RECT, zoomed: bool, present: bool, ban
             paint_pick(mem, a, &t, cw, ch);
         });
         let pulse = mini::flash(mem, rc);
+        let overlay = present.then(|| mini::hold::overlay(mem));
         let r = band.map_or(rc, |b| b.damage);
-        let copied = !present || mini::hold::present(dc,mem,r);
+        let copied = !present || BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, r.left, r.top, SRCCOPY) != 0;
         SelectObject(mem, old);
+        drop(overlay);
         DeleteDC(mem);
         (hz, pulse, copied)
     }

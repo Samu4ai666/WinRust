@@ -97,7 +97,18 @@ unsafe fn finish(hwnd:HWND,result:Outcome) {
             if GetCapture()==hwnd { ReleaseCapture(); }
             PRESS.set(None);
             if active()!=h.compact { frame::set_animating(hwnd,60,false); return; }
-            if result==Outcome::Click {
+            if result==Outcome::Click && !h.compact {
+                // Navigate on release. The lens fades over the selected header
+                // without swallowing a second click or restarting the overview.
+                if !APP.with_borrow(|a| a.home) { home(hwnd); }
+                if SetTimer(hwnd,TIMER,FADE,None)!=0 {
+                    HOLD.set(Some(Hold {released:Some(Instant::now()),..h}));
+                    frame::set_animating(hwnd,frame::display_refresh_hz(hwnd),true);
+                }
+                InvalidateRect(hwnd,null(),0);
+                return;
+            }
+            if result==Outcome::Click && h.compact {
                 let end=Instant::now();
                 if SetTimer(hwnd,TIMER,FEEDBACK,None)!=0 {
                     HOLD.set(Some(Hold {released:Some(end),pending:true,..h}));
@@ -228,45 +239,48 @@ thread_local! {
     static CLEAN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
-// Compose before presenting. Full paints, sidebar paints and button-only
-// ticks each issue exactly one blit. Restore only the cached button pixels
-// once GDI has consumed the frame, never writing the clean copy to the screen.
-pub(crate) unsafe fn present(dc:HDC,mem:HDC,area:RECT) -> bool {
+/// Restore just the cached button after the normal presenter consumes the DIB.
+pub(crate) struct Overlay {
+    first: *mut u32, span: usize, stride: usize, w: usize, clean: Vec<u32>,
+}
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        unsafe {
+            GdiFlush();
+            let rows = std::slice::from_raw_parts_mut(self.first,self.span).chunks_mut(self.stride);
+            for (dst,src) in rows.zip(self.clean.chunks(self.w)) { dst[..self.w].copy_from_slice(src); }
+        }
+        CLEAN.set(std::mem::take(&mut self.clean));
+    }
+}
+
+// The selected DIB must stay alive and on this thread until the guard drops.
+pub(crate) unsafe fn overlay(mem:HDC) -> Option<Overlay> {
     unsafe {
-        let blit=|| BitBlt(dc,area.left,area.top,area.right-area.left,area.bottom-area.top,
-            mem,area.left,area.top,SRCCOPY)!=0;
-        if HOLD.get().is_none() {return blit();}
+        HOLD.get()?;
         let mut d=DIBSECTION::default();
         let size=size_of::<DIBSECTION>() as i32;
         let bmp=GetCurrentObject(mem,OBJ_BITMAP as u32);
-        if GetObjectW(bmp,size,(&raw mut d).cast())!=size {return blit();}
+        if GetObjectW(bmp,size,(&raw mut d).cast())!=size {return None;}
         let b=d.dsBm;
         let dpi=APP.with_borrow(|a|a.dpi);
-        let Some(wave)=wave(&theme(),dpi,false,b.bmWidth,b.bmHeight) else {return blit();};
+        let wave=wave(&theme(),dpi,false,b.bmWidth,b.bmHeight)?;
         let bits=b.bmBits.cast::<u32>();
         if d.dsBmih.biHeight>=0 || bits.is_null() || !bits.is_aligned() || b.bmBitsPixel!=32 ||
-            b.bmPlanes!=1 || b.bmWidthBytes%4!=0 || b.bmWidthBytes/4<b.bmWidth {return blit();}
+            b.bmPlanes!=1 || b.bmWidthBytes%4!=0 || b.bmWidthBytes/4<b.bmWidth {return None;}
         let r=wave.button;
         let (w,h)=((r.right-r.left) as usize,(r.bottom-r.top) as usize);
         let stride=(b.bmWidthBytes/4) as usize;
-        let Some(len)=stride.checked_mul(r.bottom as usize) else {return blit();};
-        if len>isize::MAX as usize/4 || GdiFlush()==0 {return blit();}
+        let len=stride.checked_mul(r.bottom as usize)?;
+        if len>isize::MAX as usize/4 || GdiFlush()==0 {return None;}
         let first=bits.add(r.top as usize*stride+r.left as usize);
         let span=(h-1)*stride+w;
-        CLEAN.with_borrow_mut(|clean|{
-            clean.clear();
-            // The UI thread owns this top-down glass::dib. No borrow
-            // of its bits survives the blit or the following GDI flush.
-            let px=std::slice::from_raw_parts_mut(first,span);
-            for row in px.chunks(stride) {clean.extend_from_slice(&row[..w]);}
-            wave.paint(px,stride);
-            let ok=blit();
-            GdiFlush();
-            for (dst,src) in std::slice::from_raw_parts_mut(first,span).chunks_mut(stride).zip(clean.chunks(w)) {
-                dst[..w].copy_from_slice(src);
-            }
-            ok
-        })
+        let mut clean=CLEAN.take();
+        clean.clear();
+        let px=std::slice::from_raw_parts_mut(first,span);
+        for row in px.chunks(stride) { clean.extend_from_slice(&row[..w]); }
+        wave.paint(px,stride);
+        Some(Overlay { first,span,stride,w,clean })
     }
 }
 
@@ -295,10 +309,11 @@ mod tests {
     }
 
     #[test]
-    fn click_feedback_is_immediate_and_stable_until_200ms_after_release() {
+    fn exit_feedback_is_stable_until_200ms_after_release() {
         let started=Instant::now();
         let at=|ms| started+Duration::from_millis(ms);
-        for compact in [false,true] {
+        {
+            let compact=true;
             let press=Hold {started,rect:RECT::default(),compact,pending:false,released:None};
             let pending=Hold {pending:true,released:Some(at(157)),..press};
             assert_eq!(press.sample(started),(0.,1.));
