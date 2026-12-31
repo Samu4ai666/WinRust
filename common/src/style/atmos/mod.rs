@@ -14,6 +14,7 @@ pub mod system;
 pub mod caption_tip;
 mod bitmap;
 mod scenery;
+pub mod scroll;
 pub use paper::fill;
 pub use scenery::{scene,footer_size,footer_scene};
 
