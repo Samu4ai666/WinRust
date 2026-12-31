@@ -100,8 +100,8 @@ impl Appearance {
         if matches!(self, Icons | Explorer | FolderColor) && atmos::current().is_some() {
             let mut opt=atmos::system::options();
             match (self,index) {
-                (Icons,None)=>opt.icons=!opt.icons,
-                (Explorer,None)=>opt.explorer=!opt.explorer,
+                (Icons, None) => opt.icons = !opt.icons,
+                (Explorer, None) => opt.explorer = !opt.explorer,
                 (FolderColor,Some(i)) if opt.icons && i<=NAMES.len()=>opt.folder=i as u8,
                 _=>return,
             }
