@@ -3,7 +3,7 @@ use crate::{Op, Row, note};
 use winrust_common::style::{self as st, Style, atmos::{self, Config, NAMES}};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Appearance { Theme, Landscape, Transparency, Grain }
+pub(crate) enum Appearance { Theme, Landscape, Transparency, Grain, Icons, Explorer, FolderColor }
 use Appearance::*;
 
 // Preserve the original fine steps and all previous selections, then offer
@@ -20,7 +20,19 @@ pub(crate) fn appearance_rows() -> Vec<Row> {
         Row::Switch(tr!("rust_settings.pixel_landscape").into(), || atmos::current().map(|_| atmos::config().scenery), Op::Appearance(Landscape)),
         Row::Cycle(tr!("rust_settings.transparency").into(), || percent(atmos::config().transparency), Op::Appearance(Transparency)),
         Row::Cycle(tr!("rust_settings.glass_grain").into(), || percent(atmos::config().grain), Op::Appearance(Grain)),
+        Row::Switch(t!("Тематические значки", "Themed icons", de:"Designsymbole", fr:"Icônes du thème", es:"Iconos del tema", uk:"Тематичні піктограми", pl:"Ikony motywu", ja:"テーマのアイコン", pt:"Ícones do tema", zh:"主题图标", tw:"主題圖示", cs:"Ikony motivu", tr:"Tema simgeleri", ko:"테마 아이콘", ar:"أيقونات السمة").into(),
+            || atmos::current().map(|_| atmos::system::options().icons), Op::Appearance(Icons)),
+        Row::Cycle(t!("Цвет папок", "Folder color", de:"Ordnerfarbe", fr:"Couleur des dossiers", es:"Color de carpetas", uk:"Колір папок", pl:"Kolor folderów", ja:"フォルダーの色", pt:"Cor das pastas", zh:"文件夹颜色", tw:"資料夾顏色", cs:"Barva složek", tr:"Klasör rengi", ko:"폴더 색", ar:"لون المجلدات").into(),
+            folder_label, Op::Appearance(FolderColor)),
+        Row::Switch(t!("Оформление Проводника", "Explorer theme", de:"Explorer-Design", fr:"Thème de l’Explorateur", es:"Tema del Explorador", uk:"Тема Провідника", pl:"Motyw Eksploratora", ja:"エクスプローラーのテーマ", pt:"Tema do Explorador", zh:"资源管理器主题", tw:"檔案總管主題", cs:"Motiv Průzkumníka", tr:"Gezgin teması", ko:"탐색기 테마", ar:"سمة المستكشف").into(),
+            || atmos::current().map(|_| atmos::system::options().explorer), Op::Appearance(Explorer)),
     ]
+}
+
+fn folder_label() -> String {
+    if !FolderColor.listed() { return "—".into(); }
+    let i = atmos::system::options().folder as usize;
+    i.checked_sub(1).and_then(|i| NAMES.get(i)).copied().unwrap_or_else(original).into()
 }
 
 fn original() -> &'static str {
@@ -43,6 +55,7 @@ impl Appearance {
     pub(crate) fn listed(self) -> bool {
         match self {
             Theme => st::style() == Style::Normal,
+            FolderColor => atmos::current().is_some() && atmos::system::options().icons,
             Transparency | Grain => atmos::current().is_some(),
             _ => false,
         }
@@ -56,7 +69,8 @@ impl Appearance {
             }
             Transparency => Some(((0..=atmos::MAX_TRANSPARENCY).map(|v| format!("{v} %")).collect(), Some(cfg.transparency as usize))),
             Grain => Some((grain_levels().map(|v| format!("{v} %")).collect(), grain_levels().position(|v| v == cfg.grain))),
-            Landscape => None,
+            FolderColor => Some((std::iter::once(original()).chain(NAMES).map(String::from).collect(), Some(atmos::system::options().folder as usize))),
+            Landscape | Icons | Explorer => None,
         }
     }
 
@@ -81,6 +95,17 @@ impl Appearance {
         // A style broadcast can arrive while a picker in this window is open.
         if st::style() != Style::Normal {
             note(theme_name());
+            return;
+        }
+        if matches!(self, Icons | Explorer | FolderColor) && atmos::current().is_some() {
+            let mut opt=atmos::system::options();
+            match (self,index) {
+                (Icons,None)=>opt.icons=!opt.icons,
+                (Explorer,None)=>opt.explorer=!opt.explorer,
+                (FolderColor,Some(i)) if opt.icons && i<=NAMES.len()=>opt.folder=i as u8,
+                _=>return,
+            }
+            if atmos::system::save(opt).is_err() { note(tr!("rust_settings.could_not_save_winrust_appearance_settin").into()); }
             return;
         }
         let Some(next) = self.change(atmos::config(), index) else {

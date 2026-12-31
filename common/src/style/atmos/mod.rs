@@ -7,6 +7,8 @@ use windows_sys::Win32::{Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_
         FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification},
     System::Threading::WaitForSingleObject};
 mod paper;
+pub mod system;
+pub mod caption_tip;
 mod bitmap;
 mod scenery;
 pub use paper::fill;
@@ -113,11 +115,15 @@ fn slot() -> &'static AtomicU32 {
 }
 pub fn config() -> Config { Config::unpack(slot().load(Relaxed)) }
 pub fn current() -> Option<&'static Theme> {
+    if system::hide_explorer() { return None; }
+    raw_theme()
+}
+fn raw_theme() -> Option<&'static Theme> {
     let id = config().preset.checked_sub(1)?;
     if super::style() != Style::Normal { return None; }
     THEMES.get(id as usize)
 }
-pub(super) fn reload() { slot().store(read().pack(), Relaxed); }
+pub(super) fn reload() { system::reload(); slot().store(read().pack(), Relaxed); }
 pub fn set_config(c: Config) -> io::Result<()> {
     if !c.valid() { return Err(io::Error::from(io::ErrorKind::InvalidInput)); }
     let file = path().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;

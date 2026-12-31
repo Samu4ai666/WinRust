@@ -257,8 +257,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let x = [r.left, r.left + cw[0], r.left + cw[0] + cw[1], r.left + cw[0] + cw[1] + cw[2], r.left + cw[0] + cw[1] + cw[2] + cw[3]];
             let seen = |r: RECT| RectVisible(dc, &r) != 0; // a dragged divider repaints only what is right of it
             let icon_seen = icon >= 0 && seen(rc(0, r.top, x[0] + icon_x() + iw, r.bottom));
-            if icon_seen && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + icon_x(), (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
-            else if icon_seen { ImageList_Draw(himl as _, icon, dc, x[0] + icon_x(), (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
+            thread_local! { static FOLDER: std::cell::OnceCell<i32> = const { std::cell::OnceCell::new() }; }
+            let painted = icon_seen && is_dir && !drives && icon>0 && winrust_common::style::atmos::system::icon_theme().is_some()
+                && FOLDER.with(|f| *f.get_or_init(|| general_icon("x", true)) == icon)
+                && item_art::draw(dc,x[0]+icon_x(),(pill.top+pill.bottom-ih)/2,iw.min(ih),false,clip==clipcue::CUT);
+            if icon_seen && !painted && clip == clipcue::CUT { draw_dimmed(himl, icon, dc, x[0] + icon_x(), (pill.top + pill.bottom - ih) / 2, iw, ih); } // a cut file waits half-faded, like in Explorer
+            else if icon_seen && !painted { ImageList_Draw(himl as _, icon, dc, x[0] + icon_x(), (pill.top + pill.bottom - ih) / 2, ILD_TRANSPARENT); }
             let (f_name, f_det) = list_fonts();
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
