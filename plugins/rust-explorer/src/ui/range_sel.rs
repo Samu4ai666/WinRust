@@ -211,7 +211,7 @@ mod tests {
 
             for view in [LV_VIEW_ICON, LV_VIEW_SMALLICON] {
                 let host = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 900, 500, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
-                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS, 0, 0, 820, 460, host, ptr::null_mut(), inst, ptr::null());
+                let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_SHAREIMAGELISTS | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS, 0, 0, 820, 460, host, ptr::null_mut(), inst, ptr::null());
                 let il = ImageList_Create(64, 64, ILC_COLOR32, 4, 4);
                 SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, il as isize);
                 SendMessageW(list, LVM_SETVIEW, view as usize, 0);
@@ -293,7 +293,7 @@ mod tests {
                 assert_eq!(sel356, (347..=354).collect::<Vec<_>>(), "view={view} scrolled 356-item anti-diagonal");
 
                 DestroyWindow(host);
-                ImageList_Destroy(il);
+                assert_ne!(ImageList_Destroy(il), 0, "the test owns the image list after the window is destroyed");
             }
             SetKeyboardState(saved_ks.as_ptr());
         }
