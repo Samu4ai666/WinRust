@@ -297,7 +297,7 @@ mod tests {
             RegisterClassW(&wc);
 
             let host = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 640, 480, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
-            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHOWSELALWAYS, 0, 0, 600, 440, host, 101 as _, inst, ptr::null());
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_SHAREIMAGELISTS | WS_VISIBLE | LVS_ICON | LVS_SHOWSELALWAYS, 0, 0, 600, 440, host, 101 as _, inst, ptr::null());
             let il = ImageList_Create(96, 96, ILC_COLOR32, 4, 4);
             SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, il as isize);
             SendMessageW(list, LVM_SETICONSPACING, 0, ((160isize) << 16) | 150isize);
@@ -378,7 +378,7 @@ mod tests {
 
             ST.with_borrow_mut(|s| { s.main_list = ptr::null_mut(); s.list = ptr::null_mut(); s.thumbs = false; });
             DestroyWindow(host);
-            ImageList_Destroy(il);
+            assert_ne!(ImageList_Destroy(il), 0, "the test owns the image list after the window is destroyed");
         }
     }
 
@@ -543,7 +543,7 @@ mod tests {
             RegisterClassW(&wc);
 
             let host = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 900, 600, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
-            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHOWSELALWAYS, 0, 0, 860, 560, host, 103 as _, inst, ptr::null());
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | LVS_SHAREIMAGELISTS | WS_VISIBLE | LVS_ICON | LVS_SHOWSELALWAYS, 0, 0, 860, 560, host, 103 as _, inst, ptr::null());
             SetWindowTheme(list, w("Explorer").as_ptr(), ptr::null());
             let pad_h = sc(GROUP_HEAD_PAD);
             let il = ImageList_Create(96, 96 + pad_h, ILC_COLOR32, 4, 4);
@@ -620,7 +620,7 @@ mod tests {
 
             ST.with_borrow_mut(|s| { s.glist = ptr::null_mut(); s.list = ptr::null_mut(); s.thumbs = false; s.grouped_icons = false; s.groups.clear(); });
             DestroyWindow(host);
-            ImageList_Destroy(il);
+            assert_ne!(ImageList_Destroy(il), 0, "the test owns the image list after the window is destroyed");
         }
     }
 }
