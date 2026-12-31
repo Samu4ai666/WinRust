@@ -9,9 +9,9 @@ use Level::*;
 pub(crate) fn rows() -> [Row; 4] {
     [
         Row::Slider(tr!("rust_settings.transparency").into(), Dial::Surface(Transparency), None),
-        Row::Slider(t!("Матовость стекла", "Frosted glass", ar: "زجاج مصنفر", ja: "すりガラス", pt: "Vidro fosco", zh: "磨砂玻璃", cs: "Matné sklo", es: "Vidrio esmerilado", de: "Milchglas", fr: "Verre dépoli", tr: "Buzlu cam", tw: "霧面玻璃", ko: "반투명 유리", uk: "Матовість скла", pl: "Matowe szkło").into(), Dial::Surface(Frost), None),
+        Row::Slider(tr!("rust_settings.frosted_glass").into(), Dial::Surface(Frost), None),
         Row::Slider(tr!("rust_settings.glass_grain").into(), Dial::Surface(Grain), None),
-        Row::Slider(t!("Адаптация цвета", "Color adaptation", ar: "تكييف اللون", ja: "色の適応", pt: "Adaptação de cor", zh: "色彩自适应", cs: "Přizpůsobení barev", es: "Adaptación del color", de: "Farbanpassung", fr: "Adaptation des couleurs", tr: "Renk uyarlaması", tw: "色彩調適", ko: "색상 적응", uk: "Адаптація кольору", pl: "Dopasowanie kolorów").into(), Dial::Surface(Adaptation), None),
+        Row::Slider(tr!("rust_settings.color_adaptation").into(), Dial::Surface(Adaptation), None),
     ]
 }
 
@@ -45,7 +45,7 @@ impl Level {
         let Some(v) = v else { return "—".into() };
         let mut i = self.nearest(v);
         if self == Adaptation {
-            if i == 0 { return t!("Авто", "Auto", ar: "تلقائي", ja: "自動", pt: "Automático", zh: "自动", cs: "Automaticky", es: "Automático", de: "Automatisch", fr: "Automatique", tr: "Otomatik", tw: "自動", ko: "자동", uk: "Авто", pl: "Automatycznie").into(); }
+            if i == 0 { return tr!("rust_settings.color_adaptation_auto").into(); }
             i -= 1;
         }
         format!("{i}%")
